@@ -104,6 +104,12 @@ async function run() {
       )
     ).rows[0].id;
     await admin.query(
+      `INSERT INTO public.conversations (clinic_id, contact_id, status, last_inbound_at)
+       VALUES ($1, $2, 'bot', now() - interval '2 minutes'),
+              ($1, $3, 'bot', now() - interval '2 minutes')`,
+      [CLINIC_A, cA1, cA2]
+    );
+    await admin.query(
       `INSERT INTO public.contacts (clinic_id, phone_e164, name, language) VALUES ($1, '+966500000099', 'Patient B1', 'ar')`,
       [CLINIC_B]
     );
@@ -133,6 +139,7 @@ async function run() {
     assert.ok(slotsRes.rows.length > 0, 'get_available_slots must return seeded future slots');
     const targetSlot = slotsRes.rows[0].starts_at;
 
+    let winnerContactId = null;
     const client1 = await newClient();
     const client2 = await newClient();
     try {
@@ -146,11 +153,15 @@ async function run() {
           [CLINIC_A, cA2, PROVIDER_A, SERVICE_A, targetSlot]
         )
       ]);
-      const outcomes = [r1.rows[0].res, r2.rows[0].res];
-      const winners = outcomes.filter((o) => o && o.ok === true);
-      const losers = outcomes.filter((o) => o && o.ok === false);
+      const outcomes = [
+        { contactId: cA1, res: r1.rows[0].res },
+        { contactId: cA2, res: r2.rows[0].res }
+      ];
+      const winners = outcomes.filter((o) => o.res && o.res.ok === true);
+      const losers = outcomes.filter((o) => o.res && o.res.ok === false);
       assert.strictEqual(winners.length, 1, `Expected exactly 1 concurrent booking winner, got ${JSON.stringify(outcomes)}`);
       assert.strictEqual(losers.length, 1, `Expected exactly 1 concurrent booking rejection, got ${JSON.stringify(outcomes)}`);
+      winnerContactId = winners[0].contactId;
     } finally {
       await client1.end();
       await client2.end();
@@ -191,13 +202,13 @@ async function run() {
     const updProf = (
       await admin.query(
         `SELECT public.update_patient_profile($1::uuid, $2::uuid, $3::jsonb) AS res`,
-        [CLINIC_A, cA1, JSON.stringify({ preferred_name: 'أحمد', preferred_dialect: 'ar-EG' })]
+        [CLINIC_A, winnerContactId, JSON.stringify({ preferred_name: 'أحمد', preferred_dialect: 'ar-EG' })]
       )
     ).rows[0].res;
     assert.strictEqual(updProf.ok, true, 'update_patient_profile must succeed');
 
     const gotProf = (
-      await admin.query(`SELECT public.get_patient_profile($1::uuid, $2::uuid) AS res`, [CLINIC_A, cA1])
+      await admin.query(`SELECT public.get_patient_profile($1::uuid, $2::uuid) AS res`, [CLINIC_A, winnerContactId])
     ).rows[0].res;
     assert.strictEqual(gotProf.preferred_name, 'أحمد');
     assert.strictEqual(gotProf.preferred_dialect, 'ar-EG');
@@ -221,6 +232,7 @@ async function run() {
 }
 
 run().catch((err) => {
-  console.error('DB INTEGRATION TEST FAILED:', err);
+  console.error(`::error::DB INTEGRATION TEST FAILED: ${err && err.message ? err.message : String(err)}`);
+  console.error(err);
   process.exit(1);
 });
