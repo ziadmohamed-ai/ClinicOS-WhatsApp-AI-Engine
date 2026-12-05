@@ -293,6 +293,13 @@
             "type": "main",
             "index": 0
           }
+        ],
+        [
+          {
+            "node": "Save & Inject Transcript",
+            "type": "main",
+            "index": 0
+          }
         ]
       ]
     },
@@ -315,11 +322,25 @@
             "type": "main",
             "index": 0
           }
+        ],
+        [
+          {
+            "node": "Save & Inject Transcript",
+            "type": "main",
+            "index": 0
+          }
         ]
       ]
     },
     "Transcribe Voice": {
       "main": [
+        [
+          {
+            "node": "Save & Inject Transcript",
+            "type": "main",
+            "index": 0
+          }
+        ],
         [
           {
             "node": "Save & Inject Transcript",
@@ -510,7 +531,7 @@
           "queryBatching": "single",
           "queryReplacement": "={{ [$json.clinic_id, $json.conversation_id, Boolean($json.should_update), $json.target_status ?? null, $json.state_patch ? JSON.stringify($json.state_patch) : null, $json.contact_id, String($json.reply_text ?? \"\").trim().slice(0, 3500), String($json.provider_message_id ?? $json.message_id), Boolean($json.should_cancel_appointment), Boolean($json.should_confirm_booking), $json.confirm_provider_id ?? null, $json.confirm_service_id ?? null, $json.confirm_starts_at ?? null, Boolean($json.is_reschedule), $json.target_appointment_id ?? null, $json.message_id ?? null, $json.patient_profile_patch ? JSON.stringify($json.patient_profile_patch) : null] }}"
         },
-        "query": "WITH fresh AS (\n  SELECT public.get_conversation_fresh_state($1::uuid, $2::uuid, NULLIF($16::text, '')::uuid) AS f\n),\nallowed_turn AS (\n  SELECT (COALESCE(fresh.f->>'status', 'bot') <> 'human' AND NOT COALESCE((fresh.f->>'is_superseded')::boolean, false)) AS ok\n  FROM fresh\n)\nSELECT\n  CASE\n    WHEN $17::jsonb IS NOT NULL AND allowed_turn.ok THEN public.update_patient_profile($1::uuid, $6::uuid, $17::jsonb)\n    ELSE NULL\n  END AS profile_result,\n  CASE\n    WHEN $10::boolean AND $14::boolean AND allowed_turn.ok THEN public.reschedule_appointment($1::uuid, $15::uuid, $6::uuid, $13::timestamptz)\n    WHEN $10::boolean AND NOT $14::boolean AND allowed_turn.ok THEN public.book_appointment($1::uuid, $6::uuid, $11::uuid, $12::uuid, $13::timestamptz, 'whatsapp'::text, $17::text)\n    ELSE NULL\n  END AS booking_result,\n  CASE\n    WHEN $9::boolean AND allowed_turn.ok THEN public.cancel_appointment($1::uuid, $15::uuid, $6::uuid, 'cancelled_by_patient_whatsapp'::text)\n    ELSE NULL\n  END AS cancel_result,\n  CASE\n    WHEN $3::boolean AND NOT $10::boolean AND NOT $9::boolean\n         AND ($4::text = 'human' OR allowed_turn.ok)\n      THEN public.update_conversation($1::uuid, $2::uuid, $4::text, $5::jsonb, false)\n    ELSE NULL\n  END AS state_result,\n  CASE\n    WHEN NOT $10::boolean AND NOT $9::boolean\n         AND ($4::text = 'human' OR allowed_turn.ok)\n      THEN public.enqueue_message(\n        $1::uuid,\n        $6::uuid,\n        'text',\n        jsonb_build_object('text', $7::text),\n        'inbound-reply:' || $8::text,\n        false\n      )\n    ELSE NULL\n  END AS outbox_result\nFROM fresh, allowed_turn;"
+        "query": "WITH fresh AS (\n  SELECT public.get_conversation_fresh_state($1::uuid, $2::uuid, NULLIF($16::text, '')::uuid) AS f\n),\nallowed_turn AS (\n  SELECT (COALESCE(fresh.f->>'status', 'bot') <> 'human' AND NOT COALESCE((fresh.f->>'is_superseded')::boolean, false)) AS ok\n  FROM fresh\n)\nSELECT\n  CASE\n    WHEN $17::jsonb IS NOT NULL AND allowed_turn.ok THEN public.update_patient_profile($1::uuid, $6::uuid, $17::jsonb)\n    ELSE NULL\n  END AS profile_result,\n  CASE\n    WHEN $10::boolean AND $14::boolean AND allowed_turn.ok THEN public.reschedule_appointment($1::uuid, $15::uuid, $6::uuid, $13::timestamptz)\n    WHEN $10::boolean AND NOT $14::boolean AND allowed_turn.ok THEN public.book_appointment($1::uuid, $6::uuid, $11::uuid, $12::uuid, $13::timestamptz, 'whatsapp'::text, NULL::text)\n    ELSE NULL\n  END AS booking_result,\n  CASE\n    WHEN $9::boolean AND allowed_turn.ok THEN public.cancel_appointment($1::uuid, $15::uuid, $6::uuid, 'cancelled_by_patient_whatsapp'::text)\n    ELSE NULL\n  END AS cancel_result,\n  CASE\n    WHEN $3::boolean AND NOT $10::boolean AND NOT $9::boolean\n         AND ($4::text = 'human' OR allowed_turn.ok)\n      THEN public.update_conversation($1::uuid, $2::uuid, $4::text, $5::jsonb, false)\n    ELSE NULL\n  END AS state_result,\n  CASE\n    WHEN NOT $10::boolean AND NOT $9::boolean\n         AND ($4::text = 'human' OR allowed_turn.ok)\n      THEN public.enqueue_message(\n        $1::uuid,\n        $6::uuid,\n        'text',\n        jsonb_build_object('text', $7::text),\n        'inbound-reply:' || $8::text,\n        false\n      )\n    ELSE NULL\n  END AS outbox_result\nFROM fresh, allowed_turn;"
       },
       "id": "15cdec8f-03b2-4532-96a5-67cb72ad6c65",
       "name": "Save State & Enqueue",
@@ -931,7 +952,7 @@
         640,
         224
       ],
-      "onError": "continueRegularOutput",
+      "onError": "continueErrorOutput",
       "retryOnFail": true,
       "maxTries": 2,
       "waitBetweenTries": 1000,
@@ -965,7 +986,7 @@
         800,
         224
       ],
-      "onError": "continueRegularOutput",
+      "onError": "continueErrorOutput",
       "retryOnFail": true,
       "maxTries": 2,
       "waitBetweenTries": 1000,
@@ -1054,13 +1075,16 @@
         976,
         224
       ],
-      "onError": "continueRegularOutput",
+      "onError": "continueErrorOutput",
       "credentials": {
         "openAiApi": {
           "id": "YOUR_OPENAI_CREDENTIAL_ID",
           "name": "OpenAI account"
         }
-      }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
     },
     {
       "parameters": {},

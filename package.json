@@ -1,0 +1,13 @@
+{
+  "name": "clinicos-whatsapp-ai-engine",
+  "version": "3.3.1",
+  "private": true,
+  "description": "Reference WhatsApp AI receptionist & appointment booking engine (n8n + PostgreSQL/Supabase)",
+  "scripts": {
+    "test": "node tests/test_270_messages.js",
+    "test:db": "node tests/test_db_integration.js"
+  },
+  "devDependencies": {
+    "pg": "^8.13.1"
+  }
+}

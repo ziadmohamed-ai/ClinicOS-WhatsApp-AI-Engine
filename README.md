@@ -4,21 +4,22 @@
 
 <br />
 
-# 🏥 ClinicOS `v3.3` — Production-Grade WhatsApp AI Receptionist & Appointment Engine
+# 🏥 ClinicOS `v3.3` — Reference WhatsApp AI Receptionist & Appointment Engine
 ### منظومة الاستقبال الذكي وإدارة حجوزات العيادات عبر واتساب بالصوت والنص
 
+[![CI](https://github.com/ziadmohamed-ai/ClinicOS-WhatsApp-AI-Engine/actions/workflows/ci.yml/badge.svg)](https://github.com/ziadmohamed-ai/ClinicOS-WhatsApp-AI-Engine/actions/workflows/ci.yml)
 [![Watch Live Demo](https://img.shields.io/badge/YouTube-Watch_Live_Demo_Video-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://youtu.be/YoO-eJfvpjM)
 [![n8n Workflow Engine](https://img.shields.io/badge/n8n-30--Node_Hybrid_Engine_v3.3-ea4b71?style=for-the-badge&logo=n8n&logoColor=white)](./workflow/clinicos-main-engine.json)
 [![OpenAI GPT-4.1](https://img.shields.io/badge/OpenAI-GPT--4.1-10a37f?style=for-the-badge&logo=openai&logoColor=white)](./prompts/receptionist-system-prompt.xml)
 [![Voice Transcription](https://img.shields.io/badge/Audio-gpt--4o--transcribe-f59e0b?style=for-the-badge&logo=openai&logoColor=white)](./prompts/voice-transcription-prompts.md)
 [![Supabase PostgreSQL](https://img.shields.io/badge/Supabase-PostgreSQL_17_%2B_RLS-3ecf8e?style=for-the-badge&logo=supabase&logoColor=white)](./database/)
 [![WhatsApp Cloud API](https://img.shields.io/badge/Meta-WhatsApp_Cloud_API_v21.0-25D366?style=for-the-badge&logo=whatsapp&logoColor=white)](./workflow/clinicos-main-engine.json)
-[![Automated QA Suite](https://img.shields.io/badge/QA_%26_Red--Team_Suite-270%2F270_Passing_(100%25)-22c55e?style=for-the-badge&logo=checkmarx&logoColor=white)](./tests/test_270_messages.js)
+[![Automated QA Suite](https://img.shields.io/badge/JS_Guardrail_Unit_Suite-270%2F270_Passing-22c55e?style=for-the-badge&logo=checkmarx&logoColor=white)](./tests/test_270_messages.js)
 
 <p align="center">
   <img src="https://img.shields.io/badge/Architecture-Hybrid_AI_%2B_Deterministic_FSM-6366f1?style=flat-square" />
-  <img src="https://img.shields.io/badge/Postgres_RPCs-32_SECURITY_DEFINER_Functions-3ecf8e?style=flat-square" />
-  <img src="https://img.shields.io/badge/Database_Tables-11_with_Strict_RLS-336791?style=flat-square" />
+  <img src="https://img.shields.io/badge/Postgres_RPCs-33_Parameterized_Functions-3ecf8e?style=flat-square" />
+  <img src="https://img.shields.io/badge/Database_Tables-11_with_Session_RLS-336791?style=flat-square" />
   <img src="https://img.shields.io/badge/Dialects-Egyptian_(ar--EG)_%7C_Saudi_(ar--SA)_%7C_English-0ea5e9?style=flat-square" />
   <img src="https://img.shields.io/badge/Memory-Persistent_PostgreSQL_Patient_Profile-8b5cf6?style=flat-square" />
 </p>
@@ -38,7 +39,9 @@
 
 ## 🎯 Executive Overview | نبذة عن المشروع
 
-**ClinicOS (`v3.3`)** is a production-hardened **WhatsApp AI Receptionist & Appointment Management Engine** engineered for specialty medical clinics (Dentistry, Dermatology & Laser).
+**ClinicOS (`v3.3`)** is a reference-architecture **WhatsApp AI Receptionist & Appointment Management Engine** built on synthetic demo data to model real-world reliability patterns for specialty clinics (Dentistry, Dermatology & Laser).
+
+> **Scope & Compliance Note:** This repository is a portfolio reference architecture using synthetic demo data (`dashboard/index.html` is a static UI simulator). Real clinical deployments require dedicated PDPL/HIPAA compliance review, secret rotation, and operational monitoring.
 
 Most AI booking bots fail in production because they allow an LLM to hallucinate available slots, lose context across turns, break on colloquial Arabic voice notes, or double-book providers when two patients message at the same time. **ClinicOS solves this through a strict architectural separation of concerns:**
 
@@ -243,13 +246,13 @@ node tests/test_270_messages.js
 Execute the SQL scripts inside **[`database/`](./database/)** in order inside your Supabase SQL Editor:
 1. [`database/01_schema.sql`](./database/01_schema.sql) — Core tables, GiST exclusion constraints, and indexes.
 2. [`database/02_booking_and_outbox_rpcs.sql`](./database/02_booking_and_outbox_rpcs.sql) — Transactional booking, reschedule, cancellation, patient profile memory, and outbox RPCs.
-3. [`database/03_rls_policies.sql`](./database/03_rls_policies.sql) — Row-Level Security policies and least-privilege grants for `n8n_runtime`.
-4. [`database/04_seed_data.sql`](./database/04_seed_data.sql) — Sample specialty clinic, providers, services, working hours, and Vault secret placeholders.
+3. [`database/03_rls_policies.sql`](./database/03_rls_policies.sql) — Session-scoped Row-Level Security policies (`app.clinic_id`), `SECURITY DEFINER` execute revocations, and least-privilege grants for `clinicos_n8n_runtime`.
+4. [`database/04_seed_data.sql`](./database/04_seed_data.sql) — Sample specialty clinic, providers, services, and working hours (synthetic demo data).
 
 ### 2. Import the n8n Workflow
 1. Open your **n8n** instance (`v1.80+` recommended) and import **[`workflow/clinicos-main-engine.json`](./workflow/clinicos-main-engine.json)**.
 2. Connect your 3 credentials in n8n:
-   - **PostgreSQL (`ClinicOS Runtime PostgreSQL`)**: Connect using the `n8n_runtime` role from `.env.example`.
+   - **PostgreSQL (`ClinicOS Runtime PostgreSQL`)**: Connect using the `clinicos_n8n_runtime` role from `.env.example`.
    - **OpenAI API**: API key with access to `gpt-4.1` and `gpt-4o-transcribe`.
    - **WhatsApp Cloud API**: Meta Business System User access token.
 

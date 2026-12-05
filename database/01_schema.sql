@@ -2,9 +2,11 @@
 -- ClinicOS Production Database Schema (PostgreSQL 17 / Supabase)
 -- =====================================================================
 
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE EXTENSION IF NOT EXISTS "btree_gist";
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+
+CREATE SCHEMA IF NOT EXISTS private;
+CREATE SCHEMA IF NOT EXISTS extensions;
 
 -- 1. Clinics Table
 CREATE TABLE IF NOT EXISTS public.clinics (
@@ -65,13 +67,13 @@ CREATE TABLE IF NOT EXISTS public.contacts (
     phone_e164 TEXT NOT NULL,
     name TEXT,
     language TEXT NOT NULL DEFAULT 'ar',
+    patient_profile JSONB NOT NULL DEFAULT '{}'::jsonb,
     opted_out_at TIMESTAMPTZ,
     communications_opted_out_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT uq_clinic_contact_phone UNIQUE (clinic_id, phone_e164)
 );
-CREATE INDEX IF NOT EXISTS idx_contacts_lookup ON public.contacts(clinic_id, phone_e164);
 
 -- 7. Conversations
 CREATE TABLE IF NOT EXISTS public.conversations (
@@ -87,6 +89,7 @@ CREATE TABLE IF NOT EXISTS public.conversations (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_conversations_contact ON public.conversations(clinic_id, contact_id, status);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_conversations_active ON public.conversations(clinic_id, contact_id) WHERE status IN ('bot', 'human');
 
 -- 8. Messages
 CREATE TABLE IF NOT EXISTS public.messages (
@@ -121,6 +124,7 @@ CREATE TABLE IF NOT EXISTS public.appointments (
     followup_sent_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT chk_appointments_time_order CHECK (ends_at > starts_at),
     CONSTRAINT appointments_no_overlap EXCLUDE USING gist (
         provider_id WITH =,
         tstzrange(starts_at, ends_at, '[)') WITH &&
@@ -155,6 +159,7 @@ CREATE TABLE IF NOT EXISTS public.outbox (
     CONSTRAINT uq_outbox_idempotency UNIQUE (clinic_id, idempotency_key)
 );
 CREATE INDEX IF NOT EXISTS idx_outbox_due ON public.outbox(status, next_attempt_at) WHERE status IN ('pending', 'failed');
+CREATE INDEX IF NOT EXISTS idx_outbox_processing_locked ON public.outbox(locked_at) WHERE status = 'processing';
 
 -- 11. System Events (Audit trail & error logging)
 CREATE TABLE IF NOT EXISTS public.system_events (

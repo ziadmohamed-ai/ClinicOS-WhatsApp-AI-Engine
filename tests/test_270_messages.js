@@ -1,7 +1,26 @@
 // 200-Message Comprehensive Evaluation & Adversarial Test Suite for ClinicOS Engine
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
 const { PARSE_TURN_AND_STATE_JS } = require('./build_upgraded_nodes.js');
 const { PARSE_AI_OUTPUT_JS, FORMAT_SLOT_LIST_JS } = require('./parser_and_formatter.js');
+
+// Verify test code matches the exported n8n workflow JSON byte-for-byte (zero drift)
+const wfPath = path.join(__dirname, '..', 'workflow', 'clinicos-main-engine.json');
+const wfJson = JSON.parse(fs.readFileSync(wfPath, 'utf8'));
+for (const [nodeName, expectedCode] of [
+  ['Parse Turn & State', PARSE_TURN_AND_STATE_JS],
+  ['Parse AI Output', PARSE_AI_OUTPUT_JS],
+  ['Format Slot List', FORMAT_SLOT_LIST_JS]
+]) {
+  const wfNode = wfJson.nodes.find((n) => n.name === nodeName);
+  assert.ok(wfNode, `Workflow missing node: ${nodeName}`);
+  assert.strictEqual(wfNode.parameters.jsCode, expectedCode, `Code drift detected between workflow JSON and test fixture for node: ${nodeName}`);
+}
+
+// Pin wall-clock time to fixture reference date (Wed 2026-11-11, day before Thu 2026-11-12 fixture slots)
+const FIXTURE_NOW_MS = Date.parse('2026-11-11T12:00:00+03:00');
+Date.now = () => FIXTURE_NOW_MS;
 
 const CLINIC_SERVICES = [
   { id: 'c1026576-0835-48b2-9a91-67f0d335c5c7', code: 'DENTAL_CHECKUP', name_ar: 'فحص وتنظيف الأسنان', name_en: 'Dental Checkup', price_sar: 180, duration_minutes: 30 },
