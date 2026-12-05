@@ -633,6 +633,11 @@ BEGIN
         RETURN jsonb_build_object('ok', false, 'reason', 'invalid_request');
     END IF;
 
+    -- Serialize concurrent GiST slot inserts per (clinic, provider) to prevent 40P01 deadlocks
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtext(p_clinic_id::text || ':' || p_provider_id::text)
+    );
+
     BEGIN
         INSERT INTO public.appointments (
             clinic_id, contact_id, provider_id, service_id,
@@ -2534,6 +2539,11 @@ BEGIN
     IF v_template IS NULL THEN
         RETURN jsonb_build_object('ok', false, 'reason', 'invalid_request');
     END IF;
+
+    -- Serialize concurrent GiST slot mutations per (clinic, provider) to prevent 40P01 deadlocks
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtext(v_old.clinic_id::text || ':' || v_old.provider_id::text)
+    );
 
     -- Subtransaction block guarantees atomic rollback of v_old cancellation if INSERT fails
     BEGIN
