@@ -270,7 +270,7 @@ Subscribe to the `messages` webhook field, publish the workflow, and start chatt
 ## 👤 Author | المطور
 
 **Ziad Mohamed** — AI Automation & Systems Engineer (`n8n` • `AI Agents` • `WhatsApp Cloud API` • `Supabase PostgreSQL`)
-- 🔗 **LinkedIn:** [linkedin.com/in/ziad-mohamed-832807340](https://linkedin.com/in/ziad-mohamed-832807340)
+- 🔗 **LinkedIn:** [linkedin.com/in/ziadmohamed-ai](https://www.linkedin.com/in/ziadmohamed-ai/)
 - 📧 **Email:** [ziadautomation.ai@gmail.com](mailto:ziadautomation.ai@gmail.com)
 - 💻 **GitHub:** [github.com/ziadmohamed-ai](https://github.com/ziadmohamed-ai)
 
