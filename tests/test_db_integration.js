@@ -81,14 +81,27 @@ async function run() {
       let rpcBlocked = false;
       try {
         await admin.query(
-          "SELECT public.book_appointment($1::uuid, $2::uuid, $3::uuid, $4::uuid, now() + interval '1 day', 'whatsapp'::text)",
+          "SELECT public.book_appointment($1::uuid, $2::uuid, $3::uuid, $4::uuid, now() + interval '1 day', 'whatsapp'::text, NULL::text)",
           [CLINIC_A, CLINIC_A, PROVIDER_A, SERVICE_A]
         );
       } catch (err) {
         rpcBlocked = /permission denied/i.test(err.message);
       }
-      assert.strictEqual(rpcBlocked, true, `${untrustedRole} must be denied EXECUTE on public.book_appointment`);
+      assert.strictEqual(rpcBlocked, true, `${untrustedRole} must be denied EXECUTE on 7-arg public.book_appointment`);
       await admin.query('ROLLBACK');
+
+      const privs = (
+        await admin.query(
+          `SELECT
+             has_function_privilege($1, 'public.book_appointment(uuid, uuid, uuid, uuid, timestamptz, text)', 'EXECUTE') AS p6,
+             has_function_privilege($1, 'public.book_appointment(uuid, uuid, uuid, uuid, timestamptz, text, text)', 'EXECUTE') AS p7,
+             has_function_privilege($1, 'private.get_clinicos_meta_secret(text)', 'EXECUTE') AS psec`,
+          [untrustedRole]
+        )
+      ).rows[0];
+      assert.strictEqual(privs.p6, false, `${untrustedRole} must lack EXECUTE on 6-arg book_appointment`);
+      assert.strictEqual(privs.p7, false, `${untrustedRole} must lack EXECUTE on 7-arg book_appointment`);
+      assert.strictEqual(privs.psec, false, `${untrustedRole} must lack EXECUTE on private.get_clinicos_meta_secret`);
     }
     console.log('[PASS] 2. SECURITY DEFINER & table privilege lockdown verified for anon & authenticated');
 
