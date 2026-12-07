@@ -94,8 +94,8 @@ BEGIN
       'doctor_name', p.name,
       'status', a.status,
       'starts_at_utc', a.starts_at,
-      'display_date_ar', private.format_local_date(a.starts_at AT TIME ZONE v_tz, 'ar'),
-      'display_time_ar', private.format_local_time(a.starts_at AT TIME ZONE v_tz, 'ar')
+      'display_date_ar', to_char(a.starts_at AT TIME ZONE v_tz, 'YYYY-MM-DD'),
+      'display_time_ar', to_char(a.starts_at AT TIME ZONE v_tz, 'HH24:MI')
     ) AS item
     FROM public.appointments a
     LEFT JOIN public.services s ON s.id = a.service_id
