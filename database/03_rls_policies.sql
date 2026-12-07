@@ -110,3 +110,53 @@ GRANT SELECT ON TABLE public.clinics, public.providers, public.services, public.
 GRANT SELECT, INSERT, UPDATE ON TABLE public.contacts, public.conversations, public.messages, public.appointments, public.outbox TO clinicos_api_owner;
 GRANT INSERT ON TABLE public.system_events TO clinicos_api_owner;
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO clinicos_api_owner;
+
+-- Enforce least-privilege RPC grants for clinicos_api_owner (SQL-01 & SQL-02)
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA private FROM clinicos_api_owner;
+GRANT USAGE ON SCHEMA private TO clinicos_api_owner;
+GRANT EXECUTE ON FUNCTION private.claim_outbox_batch_with_route(integer, uuid) TO clinicos_api_owner;
+
+DO $$
+DECLARE
+  v_sig text;
+  v_sigs text[] := ARRAY[
+    'public.apply_outbox_delivery_status(uuid, text, text, timestamptz, text)',
+    'public.apply_voice_transcription(jsonb, text)',
+    'public.authorize_outbox_send(uuid, uuid)',
+    'public.book_appointment(uuid, uuid, uuid, uuid, timestamptz, text)',
+    'public.book_appointment(uuid, uuid, uuid, uuid, timestamptz, text, text)',
+    'public.cancel_appointment(uuid, uuid, uuid, text)',
+    'public.cancel_patient_appointments_from_chat(uuid, uuid)',
+    'public.claim_outbox_batch(integer, uuid)',
+    'public.classify_whatsapp_opt_out_scope(text)',
+    'public.enqueue_message(uuid, uuid, text, jsonb, text, boolean)',
+    'public.get_available_slots(uuid, uuid, timestamptz, timestamptz, uuid, integer)',
+    'public.get_available_slots(uuid, uuid, timestamptz, timestamptz, uuid, integer, uuid)',
+    'public.get_clinic_snapshot(uuid)',
+    'public.get_conversation_context(uuid, uuid, integer, uuid)',
+    'public.get_conversation_fresh_state(uuid, uuid, uuid)',
+    'public.get_patient_profile(uuid, uuid)',
+    'public.get_patient_upcoming_appointments(uuid, uuid)',
+    'public.ingest_inbound_message(uuid, text, text, text, text, text, jsonb, timestamptz)',
+    'public.ingest_meta_webhook_batch(jsonb)',
+    'public.log_workflow_error(text, text, text, text)',
+    'public.mark_outbox_failure(uuid, uuid, text, text)',
+    'public.mark_outbox_sent(uuid, uuid, text)',
+    'public.reschedule_appointment(uuid, uuid, uuid, timestamptz)',
+    'public.resolve_whatsapp_clinic(text)',
+    'public.set_communications_opt_out(uuid, uuid, boolean)',
+    'public.set_contact_language(uuid, uuid, text)',
+    'public.set_opt_out(uuid, uuid, boolean)',
+    'public.update_conversation(uuid, uuid, text, jsonb, boolean)',
+    'public.update_message_transcription(uuid, uuid, text)',
+    'public.update_patient_profile(uuid, uuid, jsonb)',
+    'public.verify_meta_webhook_challenge(text, text, text)',
+    'public.verify_meta_webhook_signature(text, text)'
+  ];
+BEGIN
+  FOREACH v_sig IN ARRAY v_sigs LOOP
+    IF to_regprocedure(v_sig) IS NOT NULL THEN
+      EXECUTE 'GRANT EXECUTE ON FUNCTION ' || v_sig || ' TO clinicos_api_owner';
+    END IF;
+  END LOOP;
+END $$;

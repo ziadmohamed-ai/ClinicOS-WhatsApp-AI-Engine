@@ -296,6 +296,7 @@ function buildL2vWorkflow() {
     main: [[{ node: 'L2V Qualify', type: 'main', index: 0 }], []],
   };
 
+  wf.settings = { ...(wf.settings || {}), availableInMCP: false };
   writeJsonIfChanged(DST_WORKFLOW_PATH, wf);
   console.log(`Built ${path.relative(REPO_ROOT, DST_WORKFLOW_PATH)} (${wf.nodes.length} nodes)`);
 }
@@ -371,7 +372,7 @@ function buildSlaTickWorkflow() {
     nodeCount: nodes.length,
     createdAt: srcWf.createdAt,
     updatedAt: srcWf.updatedAt,
-    settings: JSON.parse(JSON.stringify(srcWf.settings)),
+    settings: { ...JSON.parse(JSON.stringify(srcWf.settings)), availableInMCP: false },
     tags: [],
     parentFolderId: null,
     description:
@@ -597,7 +598,7 @@ function buildDashboardApiWorkflow() {
     nodeCount: nodes.length,
     createdAt: srcWf.createdAt,
     updatedAt: srcWf.updatedAt,
-    settings: JSON.parse(JSON.stringify(srcWf.settings)),
+    settings: { ...JSON.parse(JSON.stringify(srcWf.settings)), availableInMCP: false },
     tags: [],
     parentFolderId: null,
     description:

@@ -155,9 +155,49 @@ BEGIN
     NULL;
   END;
 
-  RAISE NOTICE 'RLS cross-clinic isolation (second clinic invisible & unwritable for clinicos_api_owner): OK';
+  -- SQL-02 regression: clinicos_api_owner must NOT be able to read raw Vault secrets via private.get_clinicos_meta_secret
+  BEGIN
+    PERFORM private.get_clinicos_meta_secret('clinicos_meta_app_secret');
+    RAISE EXCEPTION 'clinicos_api_owner must not have EXECUTE on private.get_clinicos_meta_secret!';
+  EXCEPTION WHEN insufficient_privilege THEN
+    NULL;
+  END;
+
+  RAISE NOTICE 'RLS cross-clinic isolation + private.get_clinicos_meta_secret denial for clinicos_api_owner: OK';
 END $$;
 RESET ROLE;
+
+-- SQL-01 regression: anon & authenticated must have ZERO EXECUTE privileges on any public.* SECURITY DEFINER RPC
+DO $$
+DECLARE
+  v_role text;
+BEGIN
+  FOREACH v_role IN ARRAY ARRAY['anon', 'authenticated'] LOOP
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = v_role) THEN
+      ASSERT NOT has_function_privilege(v_role, 'public.book_appointment(uuid, uuid, uuid, uuid, timestamptz, text)', 'EXECUTE'),
+        format('SQL-01: %s must not execute 6-arg public.book_appointment', v_role);
+      ASSERT NOT has_function_privilege(v_role, 'public.claim_outbox_batch(integer, uuid)', 'EXECUTE'),
+        format('SQL-01: %s must not execute public.claim_outbox_batch', v_role);
+      ASSERT NOT has_function_privilege(v_role, 'public.ingest_meta_webhook_batch(jsonb)', 'EXECUTE'),
+        format('SQL-01: %s must not execute public.ingest_meta_webhook_batch', v_role);
+      ASSERT NOT has_function_privilege(v_role, 'public.enqueue_message(uuid, uuid, text, jsonb, text, boolean)', 'EXECUTE'),
+        format('SQL-01: %s must not execute public.enqueue_message', v_role);
+      ASSERT NOT has_function_privilege(v_role, 'public.get_available_slots(uuid, uuid, timestamptz, timestamptz, uuid, integer)', 'EXECUTE'),
+        format('SQL-01: %s must not execute 6-arg public.get_available_slots', v_role);
+      ASSERT NOT has_function_privilege(v_role, 'public.verify_meta_webhook_challenge(text, text, text)', 'EXECUTE'),
+        format('SQL-01: %s must not execute public.verify_meta_webhook_challenge', v_role);
+      ASSERT NOT has_function_privilege(v_role, 'private.get_clinicos_meta_secret(text)', 'EXECUTE'),
+        format('SQL-02: %s must not execute private.get_clinicos_meta_secret', v_role);
+    END IF;
+  END LOOP;
+  IF to_regprocedure('public.get_patient_profile(uuid, uuid)') IS NOT NULL THEN
+    ASSERT has_function_privilege('clinicos_api_owner', 'public.get_patient_profile(uuid, uuid)', 'EXECUTE'),
+      '02a GRANT: clinicos_api_owner must execute public.get_patient_profile';
+  END IF;
+  ASSERT has_function_privilege('clinicos_api_owner', 'private.claim_outbox_batch_with_route(integer, uuid)', 'EXECUTE'),
+    'SQL-02 GRANT: clinicos_api_owner must execute private.claim_outbox_batch_with_route';
+  RAISE NOTICE 'SQL-01 & SQL-02 RPC privilege assertions: OK';
+END $$;
 
 DELETE FROM public.clinics WHERE id = 'ffffffff-ffff-4fff-8fff-ffffffffffff'::uuid;
 

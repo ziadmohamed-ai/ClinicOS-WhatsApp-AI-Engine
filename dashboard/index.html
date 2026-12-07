@@ -500,7 +500,21 @@
       const token = String(cfg.apiToken ?? '').trim();
       if (!url || !token) return false;
       if (url.startsWith('YOUR_') || token.startsWith('YOUR_')) return false;
-      return /^https?:\/\//i.test(url);
+      if (typeof URL === 'function') {
+        try {
+          const parsed = new URL(url);
+          if (parsed.username || parsed.password) return false;
+          if (parsed.protocol === 'https:') return true;
+          return (
+            parsed.protocol === 'http:' &&
+            (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]')
+          );
+        } catch {
+          return false;
+        }
+      }
+      if (/^https:\/\/[^/\s@?#]+(?::\d{1,5})?(?:[/?#][^\s]*)?$/i.test(url)) return true;
+      return /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?(?:[/?#][^\s]*)?$/i.test(url);
     }
 
     function formatIsoDateUtc(dateObj) {
@@ -530,7 +544,7 @@
       const nextTok = String(tokenArg !== undefined ? tokenArg : (tokEl && tokEl.value ? tokEl.value : '')).trim();
       if (nextUrl) DASHBOARD_CONFIG.apiUrl = nextUrl;
       if (nextTok) DASHBOARD_CONFIG.apiToken = nextTok;
-      if (tokEl && Object.prototype.hasOwnProperty.call(tokEl, 'value')) {
+      if (tokEl && 'value' in tokEl) {
         tokEl.value = '';
       }
       return loadLiveDashboard();

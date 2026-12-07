@@ -102,13 +102,25 @@ const svcLabel = lang === "en"
   : (request.service_name_ar || "الكشف");
 
 let intro = "";
+function normalizeForSafetyCheck(s) {
+  return String(s ?? "")
+    .normalize("NFKC")
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2069\u061C\u00AD\uFEFF\u064B-\u065F\u0670\u0640]/g, "")
+    .replace(/[أإآ]/g, "ا")
+    .replace(/ة/g, "ه")
+    .replace(/[ىيی]/g, "ي")
+    .replace(/ک/g, "ك")
+    .toLowerCase();
+}
 if (request.reply_text && typeof request.reply_text === "string") {
   const clean = request.reply_text
     .trim()
     .replace(/\s*(?:سأعرض لك|يمكنك اختيار رقم الموعد|ابعت رقم الموعد)[\s\S]*$/i, "")
     .trim();
+  const normClean = normalizeForSafetyCheck(clean);
   const isSpeculativeOrLoading = /(سأبحث عن المواعيد|سأتحقق من المواعيد|أشيك لك|اشيك لك|هشوفلك لو متاح|أبلغك لو متاح|ابلغك لو متاح|لو كان متاح|i will check|checking available|let me check if)/i.test(clean);
-  if (!isSpeculativeOrLoading && clean.length > 8) {
+  const hasFalseConfirmClaim = /(تم\s+(?:ال)?(?:تاكيد|حجز)|اتاكد حجزك|اكدت لك الحجز|your appointment is confirmed|has been (?:confirmed|booked)|i(?:'ve| have) (?:confirmed|booked))/i.test(normClean);
+  if (!isSpeculativeOrLoading && !hasFalseConfirmClaim && clean.length > 8) {
     intro = clean + "\n\n";
   }
 }
@@ -160,12 +172,8 @@ if (preSelectedSlot) {
     : dialect === "ar-SA"
       ? "تحب أأكد لك الحجز على " + tSel + " على طول، ولا تفضل وقت ثاني؟"
       : "تحب أأكدلك الحجز على ميعاد " + tSel + " علطول، ولا تفضل وقت تاني؟";
-} else if (
-  request.slot_closing_text &&
-  request.slot_closing_text.length > 4 &&
-  !/(لو كان متاح|لو متاح)/i.test(request.slot_closing_text)
-) {
-  closingLine = request.slot_closing_text;
+} else if (closingFromAiOk(request.slot_closing_text, list)) {
+  closingLine = request.slot_closing_text.trim();
 } else {
   closingLine = lang === "en"
     ? "Just let me know which slot number or time works best for you!"

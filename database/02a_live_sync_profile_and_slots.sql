@@ -114,7 +114,7 @@ BEGIN
     'booking_phone', v_prof->>'booking_phone',
     'language', coalesce(v_ct.language, 'ar'),
     'preferred_dialect', coalesce(v_prof->>'preferred_dialect', CASE WHEN v_ct.language = 'en' THEN 'en' ELSE 'ar-EG' END),
-    'is_returning_patient', (v_total_visits > 0 OR v_last_appt.appointment_id IS NOT NULL),
+    'is_returning_patient', (v_total_visits > 0 OR (v_last_appt.appointment_id IS NOT NULL AND v_last_appt.status IN ('confirmed', 'completed'))),
     'total_visits_count', v_total_visits,
     'last_service_id', coalesce(v_prof->>'last_service_id', v_last_appt.service_id::text),
     'last_service_code', coalesce(v_prof->>'last_service_code', v_last_appt.service_code),
@@ -150,6 +150,8 @@ BEGIN
   WHERE jsonb_typeof(e.v) <> 'null'
     AND e.k IN (
       'preferred_name',
+      'registered_name',
+      'booking_phone',
       'preferred_dialect',
       'last_service_id',
       'last_service_code',
@@ -341,7 +343,28 @@ BEGIN
 END;
 $function$;
 
--- Execution rights: same as the live database (no anon, no authenticated).
-REVOKE ALL ON FUNCTION public.get_patient_profile(uuid, uuid) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.update_patient_profile(uuid, uuid, jsonb) FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION public.get_available_slots(uuid, uuid, timestamptz, timestamptz, uuid, integer, uuid) FROM PUBLIC, anon, authenticated;
+-- Execution rights: deny PUBLIC/anon/authenticated, grant explicitly to runtime roles (SQL-01).
+REVOKE ALL ON FUNCTION public.get_patient_profile(uuid, uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.update_patient_profile(uuid, uuid, jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.get_available_slots(uuid, uuid, timestamptz, timestamptz, uuid, integer, uuid) FROM PUBLIC;
+
+DO $$
+DECLARE
+  v_role text;
+BEGIN
+  FOREACH v_role IN ARRAY ARRAY['anon', 'authenticated'] LOOP
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = v_role) THEN
+      EXECUTE format('REVOKE ALL ON FUNCTION public.get_patient_profile(uuid, uuid) FROM %I', v_role);
+      EXECUTE format('REVOKE ALL ON FUNCTION public.update_patient_profile(uuid, uuid, jsonb) FROM %I', v_role);
+      EXECUTE format('REVOKE ALL ON FUNCTION public.get_available_slots(uuid, uuid, timestamptz, timestamptz, uuid, integer, uuid) FROM %I', v_role);
+    END IF;
+  END LOOP;
+
+  FOREACH v_role IN ARRAY ARRAY['clinicos_api_owner', 'service_role'] LOOP
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = v_role) THEN
+      EXECUTE format('GRANT EXECUTE ON FUNCTION public.get_patient_profile(uuid, uuid) TO %I', v_role);
+      EXECUTE format('GRANT EXECUTE ON FUNCTION public.update_patient_profile(uuid, uuid, jsonb) TO %I', v_role);
+      EXECUTE format('GRANT EXECUTE ON FUNCTION public.get_available_slots(uuid, uuid, timestamptz, timestamptz, uuid, integer, uuid) TO %I', v_role);
+    END IF;
+  END LOOP;
+END $$;

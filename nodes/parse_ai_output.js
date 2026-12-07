@@ -37,12 +37,15 @@ function extractAiJson(raw) {
 function normalizeAr(str) {
   if (!str || typeof str !== "string") return "";
   return str
+    .normalize("NFKC")
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2069\u061C\u00AD\uFEFF]/g, "")
     .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
     .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06F0))
     .replace(/[\u064B-\u065F\u0670\u0640]/g, "")
     .replace(/[أإآ]/g, "ا")
     .replace(/ة/g, "ه")
-    .replace(/ى/g, "ي")
+    .replace(/[ىيی]/g, "ي")
+    .replace(/ک/g, "ك")
     .replace(/([\u0621-\u064A])\1{2,}/g, "$1")
     .replace(/\s+/g, " ")
     .trim()
@@ -479,9 +482,16 @@ function aiWording(opts = {}) {
   if (/(^|\n)\s*(?:\d+\s*[-.)]|[-*•])\s/.test(t)) return null;
   // the reply must be in the patient's language
   if (language === "en" ? !/[a-z]{3,}/i.test(t) : !/[؀-ۿ]/.test(t)) return null;
-  // the model must not claim an action happened; only the database decides that
-  if (!opts.allowCancelClaim && /(تم\s+(?:ال)?(?:تأكيد|حجز|إلغاء|الغاء)|اتأكد|اتحجز|اتلغى|لغيت|ألغيت|is confirmed|has been (?:confirmed|booked|cancell?ed)|i(?:'ve| have) (?:confirmed|booked|cancell?ed))/i.test(t)) return null;
-  if (opts.allowCancelClaim && /(تم\s+(?:ال)?(?:تأكيد|حجز)|اتأكد|اتحجز|is confirmed|has been (?:confirmed|booked))/i.test(t)) return null;
+  // the model must not claim an action happened; only the database decides that (check both raw & normalized text — AI-01)
+  const normAiCheck = normalizeAr(t);
+  if (!opts.allowCancelClaim && (
+    /(تم\s+(?:ال)?(?:تأكيد|حجز|إلغاء|الغاء)|اتأكد|اتحجز|اتلغى|لغيت|ألغيت|is confirmed|has been (?:confirmed|booked|cancell?ed)|i(?:'ve| have) (?:confirmed|booked|cancell?ed))/i.test(t) ||
+    /(تم\s+(?:ال)?(?:تاكيد|حجز|الغاء)|اتاكد|اتحجز|اتلغي|لغيت|الغيت|is confirmed|has been (?:confirmed|booked|cancell?ed)|i(?:'ve| have) (?:confirmed|booked|cancell?ed))/i.test(normAiCheck)
+  )) return null;
+  if (opts.allowCancelClaim && (
+    /(تم\s+(?:ال)?(?:تأكيد|حجز)|اتأكد|اتحجز|is confirmed|has been (?:confirmed|booked))/i.test(t) ||
+    /(تم\s+(?:ال)?(?:تاكيد|حجز)|اتاكد|اتحجز|is confirmed|has been (?:confirmed|booked))/i.test(normAiCheck)
+  )) return null;
   // every number must come from the facts we pass, or from the patient's own message
   const allowed = new Set([...digitRuns(opts.factsText), ...digitRuns(event.body)]);
   if (digitRuns(t).some((n) => !allowed.has(n))) return null;
@@ -511,13 +521,25 @@ function validApptId(v) {
 
 // Deterministic intent upgrade for cancel / reschedule / confirm / slot_selection
 const cancelPhrasesRe = /(عايز الغي|عاوز الغي|الغي الحجز|الغي الميعاد|الغي الموعد|الغيلي الميعاد|الغيلي الحجز|الغي حجزي|امسح الحجز|الغاء الحجز|الغاء الموعد|الغاء الميعاد|كنسل الحجز|كنسل الموعد|كنسل موعدي|اكنسل الحجز|ابغي الغي|ابي الغي|بغيت الغيه|لاغي الحجز|cancel my appointment|cancel my upcoming appointment|cancel the appointment|cancel booking|cancel my booking)/i;
+const cancelNegationGuardRe = /(?:^|\s)(?:مش\s+(?:عايز|عاوز|حابب|ناوي)\s+(?:الغي|اكنسل|امسح)|ما\s*(?:ابي|ابغي|بدي|بغيت)\s+(?:الغي|اكنسل|امسح)|متلغيش|ماتلغيش|متكنسلش|ماتكنسلش|لا\s+تلغي|لا\s+تلغ|ما\s+تلغي|ما\s+تلغ|بلاش\s+(?:تلغي|الغاء|الغي|تكنسل)|خلي\s+(?:الحجز|الميعاد|الموعد)\s*(?:زي\s+ما\s+هو|شغال|موجود)?|don't\s+(?:cancel|delete)|do\s+not\s+(?:cancel|delete)|dont\s+(?:cancel|delete)|not\s+(?:cancel|cancelling|canceling)|never\s+cancel|keep\s+my\s+(?:appointment|booking))(?:\s|$)/i;
+const hasCancelNegation = cancelNegationGuardRe.test(normMsg);
 const reschedulePhrasesRe = /(عايز اغير ميعادي|عايز اعدل ميعادي|غيرلي الميعاد|غيروا موعدي|ابي اغير موعدي|ابغي اغير موعدي|تعديل الموعد|تعديل الحجز|تاجيل الموعد|تأجيل الموعد|ناجل الحجز|ناجل الموعد|اقدم الميعاد|اجل ميعادي|اجل موعدي|اغير ميعادي|اغير موعدي|انقل الميعاد|انقل الحجز|reschedule my appointment|reschedule my booking|change my appointment|move my appointment)/i;
 const changeTimePhraseRe = /(بدل\s*\d|خلي الحجز الساعه|خلي الميعاد الساعه|خلي الموعد الساعه|خليه الساعه|خليها الساعه)/i;
 
-if (!isHardEmergency && !isHardHandoff && !isHardMedical && !isPromptInjection) {
-  if (cancelPhrasesRe.test(normMsg) && !changeTimePhraseRe.test(normMsg)) {
+// Protect both regex-detected AND LLM-classified safety/handoff turns from deterministic booking/cancel clobbering (AI-01)
+const isSafetyOrHandoffTurn =
+  isHardEmergency ||
+  isHardHandoff ||
+  isHardMedical ||
+  intent === "emergency" ||
+  intent === "human_handoff" ||
+  intent === "medical_question" ||
+  parsed.needs_human === true;
+
+if (!isSafetyOrHandoffTurn && !isPromptInjection) {
+  if (cancelPhrasesRe.test(normMsg) && !hasCancelNegation && !changeTimePhraseRe.test(normMsg)) {
     intent = "cancel_request";
-  } else if (reschedulePhrasesRe.test(normMsg)) {
+  } else if (reschedulePhrasesRe.test(normMsg) && !hasCancelNegation) {
     intent = "reschedule_request";
   } else if (changeTimePhraseRe.test(normMsg)) {
     intent = upcomingById.size > 0 ? "reschedule_request" : "booking_request";
@@ -528,14 +550,23 @@ if (!isHardEmergency && !isHardHandoff && !isHardMedical && !isPromptInjection) 
   }
 }
 
+// Never cancel an appointment when the patient explicitly negated cancellation (AI-02)
+if (intent === "cancel_request" && hasCancelNegation) {
+  intent = "clarify";
+}
+
 const isCancelRequest = intent === "cancel_request";
 const isRescheduleFlow =
   intent === "reschedule_request" ||
   (Boolean(pending?.is_reschedule) && (intent === "confirm_booking" || intent === "slot_selection"));
 const touchesExisting = isCancelRequest || isRescheduleFlow;
 
+// During active reschedule confirmation/slot selection, locked pending.target_appointment_id takes precedence over untrusted LLM output (AI-02)
+const isActiveRescheduleConfirm = Boolean(pending?.is_reschedule) && (intent === "confirm_booking" || intent === "slot_selection");
 let targetApptId = touchesExisting
-  ? (validApptId(parsed.target_appointment_id) || validApptId(pending?.target_appointment_id))
+  ? (isActiveRescheduleConfirm
+      ? (validApptId(pending?.target_appointment_id) || validApptId(parsed.target_appointment_id))
+      : (validApptId(parsed.target_appointment_id) || validApptId(pending?.target_appointment_id)))
   : null;
 if (touchesExisting && !targetApptId && upcomingById.size === 1) {
   targetApptId = [...upcomingById.keys()][0];
@@ -557,16 +588,34 @@ if (touchesExisting && !targetApptId && upcomingById.size > 1) {
 const targetAppt = targetApptId ? upcomingById.get(targetApptId) : null;
 
 // Build patient_profile_patch to persist memory + registration contact details
+// Ground phone/name strictly in userMessage (never allow ungrounded LLM phone to spoof contact gate or persist during prompt injection — AI-02 & AI-03)
 const awaitingContactInfo = Boolean(pending?.awaiting_contact_info);
-const rawDetectedPhone =
-  extractPatientBookingPhone(userMessage, normMsg, event.phone_e164) ||
-  (typeof parsed.patient_phone_detected === "string" && /\d{8,15}/.test(parsed.patient_phone_detected)
-    ? parsed.patient_phone_detected.trim()
-    : null);
-const detectedName =
-  extractPatientIntroducedName(userMessage, normMsg, awaitingContactInfo, Boolean(rawDetectedPhone)) ||
-  (typeof parsed.patient_name_detected === "string" ? parsed.patient_name_detected.trim() : null);
-const detectedNote = typeof parsed.patient_note === "string" ? parsed.patient_note.trim().slice(0, 200) : null;
+const sanitizeProfileText = (v, maxLen) =>
+  typeof v === "string"
+    ? v.replace(/[\x00-\x1f\x7f<>]/g, " ").replace(/\s+/g, " ").trim().slice(0, maxLen)
+    : "";
+const msgDetectedPhone = extractPatientBookingPhone(userMessage, normMsg, event.phone_e164);
+const msgDigitsOnly = toAsciiDigits(userMessage).replace(/\D/g, "");
+const aiPhoneCandidate =
+  !isPromptInjection && typeof parsed.patient_phone_detected === "string"
+    ? toAsciiDigits(parsed.patient_phone_detected).trim()
+    : "";
+const aiPhoneDigits = aiPhoneCandidate.replace(/\D/g, "");
+const aiPhoneGroundedInMsg =
+  aiPhoneDigits.length >= 8 &&
+  aiPhoneDigits.length <= 15 &&
+  msgDigitsOnly.length >= 8 &&
+  msgDigitsOnly.includes(aiPhoneDigits);
+const rawDetectedPhone = isPromptInjection
+  ? null
+  : (msgDetectedPhone || (aiPhoneGroundedInMsg ? aiPhoneCandidate : null));
+const aiNameClean = !isPromptInjection ? sanitizeProfileText(parsed.patient_name_detected, 80) : "";
+const detectedName = isPromptInjection
+  ? null
+  : (extractPatientIntroducedName(userMessage, normMsg, awaitingContactInfo, Boolean(msgDetectedPhone)) ||
+     (aiNameClean && !promptInjectionPattern.test(normalizeAr(aiNameClean)) ? aiNameClean : null));
+const rawNoteClean = !isPromptInjection ? sanitizeProfileText(parsed.patient_note, 200) : "";
+const detectedNote = rawNoteClean && !promptInjectionPattern.test(normalizeAr(rawNoteClean)) ? rawNoteClean : null;
 
 // A name counts as the official booking registration name if provided when awaiting contact info, alongside a phone number, with an explicit booking prefix ("باسم ..."), or as a multi-word full name
 const isExplicitRegistrationName = Boolean(
@@ -577,13 +626,15 @@ const isExplicitRegistrationName = Boolean(
     detectedName.trim().split(/\s+/).length >= 2)
 );
 
-const baseProfilePatch = {
-  preferred_dialect: dialect,
-  ...(detectedName ? { preferred_name: detectedName } : {}),
-  ...(isExplicitRegistrationName ? { registered_name: detectedName } : {}),
-  ...(rawDetectedPhone ? { booking_phone: rawDetectedPhone } : {}),
-  ...(detectedNote ? { notes: detectedNote } : {}),
-};
+const baseProfilePatch = isPromptInjection
+  ? { preferred_dialect: dialect }
+  : {
+      preferred_dialect: dialect,
+      ...(detectedName ? { preferred_name: detectedName } : {}),
+      ...(isExplicitRegistrationName ? { registered_name: detectedName } : {}),
+      ...(rawDetectedPhone ? { booking_phone: rawDetectedPhone } : {}),
+      ...(detectedNote ? { notes: detectedNote } : {}),
+    };
 
 function plainReply(text) {
   return {
@@ -805,16 +856,18 @@ if (!matchedProvider) {
   }
 }
 
-// Update profile patch with current service/provider interest when relevant
-const profilePatch = {
-  ...baseProfilePatch,
-  ...(service && (intent === "booking_request" || intent === "slot_selection" || intent === "confirm_booking" || explicitService)
-    ? { last_service_id: service.id, last_service_code: service.code, last_service_name: service.name_ar }
-    : {}),
-  ...(matchedProvider && (intent === "booking_request" || intent === "slot_selection" || intent === "confirm_booking")
-    ? { last_provider_id: matchedProvider.id, last_provider_name: matchedProvider.name }
-    : {}),
-};
+// Update profile patch with current service/provider interest when relevant (never write poisoned fields on prompt injection — AI-03)
+const profilePatch = isPromptInjection
+  ? { preferred_dialect: dialect }
+  : {
+      ...baseProfilePatch,
+      ...(service && (intent === "booking_request" || intent === "slot_selection" || intent === "confirm_booking" || explicitService)
+        ? { last_service_id: service.id, last_service_code: service.code, last_service_name: service.name_ar }
+        : {}),
+      ...(matchedProvider && (intent === "booking_request" || intent === "slot_selection" || intent === "confirm_booking")
+        ? { last_provider_id: matchedProvider.id, last_provider_name: matchedProvider.name }
+        : {}),
+    };
 
 const nowMs = Date.now();
 const rawFrom = normalizeIso(parsed.requested_from, offset);
@@ -884,9 +937,14 @@ const providedContactInfoForSelectedSlot = Boolean(
   (detectedPhone || (awaitingContactInfo && detectedName))
 );
 
+// Require grounded patient confirmation/selection cue even when LLM emits intent === "confirm_booking" (AI-02)
+const hasPatientConfirmCueRe = /(?:^|\s)(?:اه|ايه|ايوه|ايوا|نعم|تمام|تم|تمم|ماشي|موافق|موافقه|اكيد|حجز|احجز|احجزلي|احجزه|احجزها|اكد|تكد|اتكد|اكدلي|تكدلي|اكده|تأكيد|تاكيد|اعتمد|اعتمدوه|ثبت|ثبتلي|اوك|اوكي|يس|ياريت|صح|خلاص|ابشر|توكل|توكلنا|الاول|التاني|الثاني|التالت|الثالث|الرابع|الخامس|الاخير|الساعه|رقم|نفس الرقم|ok|okay|yes|yep|sure|confirm|confirmed|book|perfect|great|deal|fine|go ahead|sounds good|first|second|third|fourth|fifth|slot|option|\d{1,2})(?:\s|$)/i;
 const hasExplicitConfirmIntent =
   !hasNegationOrQuestion &&
-  (isPureConfirmMsg || hasConfirmVerbRe.test(normMsg) || intent === "confirm_booking" || providedContactInfoForSelectedSlot);
+  (isPureConfirmMsg ||
+    hasConfirmVerbRe.test(normMsg) ||
+    providedContactInfoForSelectedSlot ||
+    (intent === "confirm_booking" && hasPatientConfirmCueRe.test(normMsg)));
 
 const needsContactInfoForBooking =
   !Boolean(pending?.is_reschedule) &&
@@ -997,9 +1055,7 @@ if ((mentionedTimeOutsidePending || changedServiceFromPending || changedProvider
 
 // If pending.selected_slot is set and the patient explicitly rejected it (e.g. "لا مش موافق" / "Don't confirm"), unselect it and ask which slot they want
 if (
-  !isHardEmergency &&
-  !isHardHandoff &&
-  !isHardMedical &&
+  !isSafetyOrHandoffTurn &&
   !isCancelRequest &&
   pending?.selected_slot &&
   hasNegationOrQuestion &&
@@ -1048,9 +1104,7 @@ if (
 
 // Execute 1-step or 2-step confirmation when a slot is resolved, patient expressed confirmation intent, and registration contact info is complete
 if (
-  !isHardEmergency &&
-  !isHardHandoff &&
-  !isHardMedical &&
+  !isSafetyOrHandoffTurn &&
   !isCancelRequest &&
   resolvedPendingSlot &&
   pending?.service_id &&
@@ -1095,9 +1149,7 @@ if (
 
 // Execute slot selection (or hold slot while collecting first-time Name & Phone for Option 1)
 if (
-  !isHardEmergency &&
-  !isHardHandoff &&
-  !isHardMedical &&
+  !isSafetyOrHandoffTurn &&
   !isCancelRequest &&
   resolvedPendingSlot &&
   pending?.service_id &&
@@ -1221,8 +1273,8 @@ if (intent === "confirm_booking" || intent === "slot_selection") {
   }
 }
 
-// Compound turn detection: if LLM returned faq, but patient explicitly asked to book or see slots in the same message
-if (intent === "faq" && /(عايز احجز|عاوز احجز|محتاج احجز|ابغي احجز|ابي احجز|احجزلي|تقدر تحجزلي|ممكن احجز|عايز ميعاد|شوفلي ميعاد|شوفلي اقرب ميعاد|ابغي موعد|ابغي اقرب موعد|لو في ميعاد فاضي|ايه المواعيد المتاحه|وش المواعيد المتاحه|book an appointment|available slots)/i.test(normMsg) && Boolean(service?.id)) {
+// Compound turn detection: if LLM returned faq (and NOT safety/handoff), but patient explicitly asked to book or see slots in the same message (AI-01)
+if (intent === "faq" && !isSafetyOrHandoffTurn && !isPromptInjection && /(عايز احجز|عاوز احجز|محتاج احجز|ابغي احجز|ابي احجز|احجزلي|تقدر تحجزلي|ممكن احجز|عايز ميعاد|شوفلي ميعاد|شوفلي اقرب ميعاد|ابغي موعد|ابغي اقرب موعد|لو في ميعاد فاضي|ايه المواعيد المتاحه|وش المواعيد المتاحه|book an appointment|available slots)/i.test(normMsg) && Boolean(service?.id)) {
   intent = "booking_request";
   if (!rangeValid) {
     effectiveFrom = new Date(nowMs + 60 * 1000).toISOString();
@@ -1253,8 +1305,12 @@ const shouldQuerySlots =
 
 let finalReply = shouldQuerySlots ? aiReply : (aiReply || (language === "en" ? "How can I help you today?" : "أهلاً بيك يا فندم، أقدر أساعدك بإيه النهارده؟"));
 
-// Never allow a reply_text in non-confirm mode to falsely claim the booking was already confirmed in DB!
-if (!shouldQuerySlots && !isCancelRequest && /(تم تأكيد حجزك|اتأكد حجزك|أكدت لك الحجز خلاص|your appointment is confirmed)/i.test(finalReply)) {
+// Never allow a reply_text in non-confirm mode to falsely claim the booking was already confirmed in DB! (check both raw & normalized — AI-01)
+const normFinalReply = normalizeAr(finalReply);
+if (!shouldQuerySlots && !isCancelRequest && (
+  /(تم تأكيد حجزك|اتأكد حجزك|أكدت لك الحجز خلاص|your appointment is confirmed|has been confirmed|has been booked)/i.test(finalReply) ||
+  /(تم تاكيد حجزك|اتاكد حجزك|اكدت لك الحجز خلاص|your appointment is confirmed|has been confirmed|has been booked)/i.test(normFinalReply)
+)) {
   finalReply =
     language === "en"
       ? "I'd love to confirm your appointment! Could you let me know which service and time works best for you?"

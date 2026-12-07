@@ -11,7 +11,7 @@
   "updatedAt": "2026-11-11T13:13:28.512Z",
   "settings": {
     "executionOrder": "v1",
-    "availableInMCP": true,
+    "availableInMCP": false,
     "binaryMode": "separate"
   },
   "tags": [],
