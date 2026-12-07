@@ -410,7 +410,371 @@ BEGIN
 END;
 $function$;
 
-DROP FUNCTION IF EXISTS public.book_appointment(uuid, uuid, uuid, uuid, timestamp with time zone, text);
+-- ---------------------------------------------------------------------
+-- public.book_appointment(p_clinic_id uuid, p_contact_id uuid, p_provider_id uuid, p_service_id uuid, p_starts_at timestamp with time zone, p_source text)
+-- ---------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.book_appointment(p_clinic_id uuid, p_contact_id uuid, p_provider_id uuid, p_service_id uuid, p_starts_at timestamp with time zone, p_source text DEFAULT 'whatsapp'::text)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public'
+AS $function$
+DECLARE
+    v_timezone text;
+    v_settings jsonb;
+    v_language text;
+    v_provider_name text;
+    v_service_name text;
+    v_duration_minutes integer;
+    v_slot_step_minutes integer;
+    v_min_notice_minutes integer;
+    v_max_days_ahead integer;
+    v_max_active_bookings integer;
+    v_active_bookings integer;
+    v_start_local timestamp without time zone;
+    v_end_at timestamptz;
+    v_end_local timestamp without time zone;
+    v_template text;
+    v_message text;
+    v_appointment_id uuid;
+BEGIN
+    IF p_clinic_id IS NULL OR p_contact_id IS NULL OR p_provider_id IS NULL
+       OR p_service_id IS NULL OR p_starts_at IS NULL THEN
+        RETURN jsonb_build_object('ok', false, 'reason', 'invalid_request');
+    END IF;
+
+    SELECT c.timezone, c.settings
+    INTO v_timezone, v_settings
+    FROM public.clinics AS c
+    WHERE c.id = p_clinic_id;
+
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('ok', false, 'reason', 'invalid_request');
+    END IF;
+
+    SELECT ct.language
+    INTO v_language
+    FROM public.contacts AS ct
+    WHERE ct.id = p_contact_id
+      AND ct.clinic_id = p_clinic_id;
+
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('ok', false, 'reason', 'invalid_request');
+    END IF;
+
+    SELECT a.id
+    INTO v_appointment_id
+    FROM public.appointments AS a
+    WHERE a.clinic_id = p_clinic_id
+      AND a.contact_id = p_contact_id
+      AND a.provider_id = p_provider_id
+      AND a.service_id = p_service_id
+      AND a.starts_at = p_starts_at
+      AND a.status = 'confirmed'
+    ORDER BY a.created_at, a.id
+    LIMIT 1;
+
+    IF FOUND THEN
+        UPDATE public.conversations
+        SET state = state - 'pending_booking'
+        WHERE clinic_id = p_clinic_id
+          AND contact_id = p_contact_id
+          AND status <> 'closed';
+
+        RETURN jsonb_build_object(
+            'ok', true,
+            'appointment_id', v_appointment_id,
+            'idempotent', true
+        );
+    END IF;
+
+    SELECT s.duration_minutes,
+           CASE WHEN v_language = 'en' THEN s.name_en ELSE s.name_ar END,
+           p.name
+    INTO v_duration_minutes, v_service_name, v_provider_name
+    FROM public.services AS s
+    JOIN public.provider_services AS ps
+      ON ps.clinic_id = s.clinic_id
+     AND ps.service_id = s.id
+     AND ps.provider_id = p_provider_id
+    JOIN public.providers AS p
+      ON p.id = ps.provider_id
+     AND p.clinic_id = ps.clinic_id
+    WHERE s.id = p_service_id
+      AND s.clinic_id = p_clinic_id
+      AND s.active
+      AND p.active;
+
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('ok', false, 'reason', 'service_not_offered');
+    END IF;
+
+    BEGIN
+        v_slot_step_minutes := COALESCE((v_settings ->> 'slot_step_minutes')::integer, 30);
+        v_min_notice_minutes := COALESCE((v_settings ->> 'min_notice_minutes')::integer, 60);
+        v_max_days_ahead := COALESCE((v_settings ->> 'max_days_ahead')::integer, 30);
+        v_max_active_bookings := GREATEST(1, LEAST(COALESCE((v_settings ->> 'max_active_bookings_per_contact')::integer, 3), 20));
+    EXCEPTION
+        WHEN invalid_text_representation OR numeric_value_out_of_range THEN
+            RETURN jsonb_build_object('ok', false, 'reason', 'invalid_request');
+    END;
+
+    IF v_slot_step_minutes <= 0 OR v_min_notice_minutes < 0 OR v_max_days_ahead < 0 THEN
+        RETURN jsonb_build_object('ok', false, 'reason', 'invalid_request');
+    END IF;
+
+    -- Serialize concurrent booking attempts for the same contact and cap active upcoming bookings (AI-06)
+    PERFORM 1
+    FROM public.contacts AS ct_lock
+    WHERE ct_lock.id = p_contact_id
+      AND ct_lock.clinic_id = p_clinic_id
+    FOR UPDATE;
+
+    SELECT count(*)::integer
+    INTO v_active_bookings
+    FROM public.appointments AS a_cnt
+    WHERE a_cnt.clinic_id = p_clinic_id
+      AND a_cnt.contact_id = p_contact_id
+      AND a_cnt.status = 'confirmed'
+      AND a_cnt.starts_at >= now();
+
+    IF v_active_bookings >= v_max_active_bookings THEN
+        UPDATE public.conversations
+        SET state = state - 'pending_booking'
+        WHERE clinic_id = p_clinic_id
+          AND contact_id = p_contact_id
+          AND status <> 'closed';
+
+        PERFORM public.enqueue_message(
+            p_clinic_id,
+            p_contact_id,
+            'text',
+            jsonb_build_object(
+                'text',
+                CASE WHEN v_language = 'en'
+                    THEN 'You have reached the maximum number of upcoming bookings (' || v_max_active_bookings::text || '). Please cancel or reschedule an existing appointment, or ask to speak with reception.'
+                    ELSE 'لقد وصلت للحد الأقصى للمواعيد القادمة المؤكدة (' || v_max_active_bookings::text || '). يمكنك تعديل أو إلغاء موعد قائم أو التحدث مع فريق الاستقبال.'
+                END
+            ),
+            'appt-max-active-' || p_contact_id::text || '-' || extract(epoch from p_starts_at)::bigint::text,
+            false
+        );
+
+        RETURN jsonb_build_object('ok', false, 'reason', 'max_active_bookings_reached');
+    END IF;
+
+    IF p_starts_at < now() + make_interval(mins => v_min_notice_minutes) THEN
+        UPDATE public.conversations
+        SET state = state - 'pending_booking'
+        WHERE clinic_id = p_clinic_id
+          AND contact_id = p_contact_id
+          AND status <> 'closed';
+
+        PERFORM public.enqueue_message(
+            p_clinic_id,
+            p_contact_id,
+            'text',
+            jsonb_build_object(
+                'text',
+                CASE WHEN v_language = 'en'
+                    THEN 'That appointment time has passed the minimum booking notice window. Please ask me for new available times.'
+                    ELSE 'عفواً الميعاد ده اقترب جداً وانتهت مهلة الحجز المتاحة له قولي أشوفلك أقرب ميعاد تاني'
+                END
+            ),
+            'appt-too-soon-' || p_contact_id::text || '-' || extract(epoch from p_starts_at)::bigint::text,
+            false
+        );
+
+        RETURN jsonb_build_object('ok', false, 'reason', 'too_soon');
+    END IF;
+
+    IF p_starts_at > now() + make_interval(days => v_max_days_ahead) THEN
+        UPDATE public.conversations
+        SET state = state - 'pending_booking'
+        WHERE clinic_id = p_clinic_id
+          AND contact_id = p_contact_id
+          AND status <> 'closed';
+
+        PERFORM public.enqueue_message(
+            p_clinic_id,
+            p_contact_id,
+            'text',
+            jsonb_build_object(
+                'text',
+                CASE WHEN v_language = 'en'
+                    THEN 'That date is beyond the maximum advance booking window. Please choose a closer date.'
+                    ELSE 'عفواً التاريخ ده أبعد من الفترة المتاحة للحجز حالياً تحب نشوف ميعاد أقرب؟'
+                END
+            ),
+            'appt-too-far-' || p_contact_id::text || '-' || extract(epoch from p_starts_at)::bigint::text,
+            false
+        );
+
+        RETURN jsonb_build_object('ok', false, 'reason', 'too_far');
+    END IF;
+
+    v_start_local := p_starts_at AT TIME ZONE v_timezone;
+    v_end_at := p_starts_at + make_interval(mins => v_duration_minutes);
+    v_end_local := v_end_at AT TIME ZONE v_timezone;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM public.working_hours AS wh
+        WHERE wh.clinic_id = p_clinic_id
+          AND wh.provider_id = p_provider_id
+          AND wh.weekday = extract(dow FROM v_start_local)::smallint
+          AND v_start_local::time >= wh.start_time
+          AND v_end_local <= date_trunc('day', v_start_local) + wh.end_time
+    ) THEN
+        UPDATE public.conversations
+        SET state = state - 'pending_booking'
+        WHERE clinic_id = p_clinic_id
+          AND contact_id = p_contact_id
+          AND status <> 'closed';
+
+        PERFORM public.enqueue_message(
+            p_clinic_id,
+            p_contact_id,
+            'text',
+            jsonb_build_object(
+                'text',
+                CASE WHEN v_language = 'en'
+                    THEN 'That time is outside the doctor working hours. Please ask me for available times.'
+                    ELSE 'عفواً التوقيت ده خارج مواعيد عمل الدكتور حالياً قولي أعرضلك المواعيد المتاحة'
+                END
+            ),
+            'appt-outside-hours-' || p_contact_id::text || '-' || extract(epoch from p_starts_at)::bigint::text,
+            false
+        );
+
+        RETURN jsonb_build_object('ok', false, 'reason', 'outside_hours');
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM public.working_hours AS wh
+        WHERE wh.clinic_id = p_clinic_id
+          AND wh.provider_id = p_provider_id
+          AND wh.weekday = extract(dow FROM v_start_local)::smallint
+          AND v_start_local::time >= wh.start_time
+          AND v_end_local <= date_trunc('day', v_start_local) + wh.end_time
+          AND mod(
+              extract(epoch FROM (
+                  v_start_local - (date_trunc('day', v_start_local) + wh.start_time)
+              )),
+              v_slot_step_minutes::numeric * 60
+          ) = 0
+    ) THEN
+        RETURN jsonb_build_object('ok', false, 'reason', 'invalid_request');
+    END IF;
+
+    v_template := v_settings #>> ARRAY['messages', 'booking_confirmed', v_language];
+    IF v_template IS NULL THEN
+        RETURN jsonb_build_object('ok', false, 'reason', 'invalid_request');
+    END IF;
+
+    -- Serialize concurrent GiST slot inserts per (clinic, provider) to prevent 40P01 deadlocks
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtext(p_clinic_id::text || ':' || p_provider_id::text)
+    );
+
+    BEGIN
+        INSERT INTO public.appointments (
+            clinic_id, contact_id, provider_id, service_id,
+            starts_at, ends_at, source
+        )
+        VALUES (
+            p_clinic_id, p_contact_id, p_provider_id, p_service_id,
+            p_starts_at, v_end_at, p_source
+        )
+        RETURNING id INTO v_appointment_id;
+    EXCEPTION
+        WHEN exclusion_violation THEN
+            SELECT a.id
+            INTO v_appointment_id
+            FROM public.appointments AS a
+            WHERE a.clinic_id = p_clinic_id
+              AND a.contact_id = p_contact_id
+              AND a.provider_id = p_provider_id
+              AND a.service_id = p_service_id
+              AND a.starts_at = p_starts_at
+              AND a.status = 'confirmed'
+            ORDER BY a.created_at, a.id
+            LIMIT 1;
+
+            IF FOUND THEN
+                UPDATE public.conversations
+                SET state = state - 'pending_booking'
+                WHERE clinic_id = p_clinic_id
+                  AND contact_id = p_contact_id
+                  AND status <> 'closed';
+
+                RETURN jsonb_build_object(
+                    'ok', true,
+                    'appointment_id', v_appointment_id,
+                    'idempotent', true
+                );
+            END IF;
+
+            UPDATE public.conversations
+            SET state = state - 'pending_booking'
+            WHERE clinic_id = p_clinic_id
+              AND contact_id = p_contact_id
+              AND status <> 'closed';
+
+            PERFORM public.enqueue_message(
+                p_clinic_id,
+                p_contact_id,
+                'text',
+                jsonb_build_object(
+                    'text',
+                    CASE WHEN v_language = 'en'
+                        THEN 'That time is no longer available, so nothing was booked. Please ask me for available times again.'
+                        ELSE 'الميعاد ده اتشغل للأسف قبل ما نأكده ومتمش تسجيل الحجز تحب أعرضلك المواعيد المتاحة تاني؟'
+                    END
+                ),
+                'appt-slot-taken-' || p_contact_id::text || '-' || extract(epoch from p_starts_at)::bigint::text,
+                false
+            );
+
+            RETURN jsonb_build_object('ok', false, 'reason', 'slot_taken');
+    END;
+
+    UPDATE public.conversations
+    SET state = state - 'pending_booking'
+    WHERE clinic_id = p_clinic_id
+      AND contact_id = p_contact_id
+      AND status <> 'closed';
+
+    -- Always build confirmation text deterministically from DB template
+    v_message := replace(
+        replace(
+            replace(
+                replace(v_template, '{{service}}', v_service_name),
+                '{{doctor}}', v_provider_name
+            ),
+            '{{date}}', to_char(v_start_local, 'YYYY-MM-DD')
+        ),
+        '{{time}}', to_char(v_start_local, 'HH24:MI')
+    );
+
+    PERFORM public.enqueue_message(
+        p_clinic_id,
+        p_contact_id,
+        'text',
+        jsonb_build_object('text', v_message),
+        'appt-confirm-' || v_appointment_id::text,
+        false
+    );
+
+    RETURN jsonb_build_object(
+        'ok', true,
+        'appointment_id', v_appointment_id,
+        'starts_at', p_starts_at,
+        'message_text', v_message
+    );
+END;
+$function$;
 
 -- ---------------------------------------------------------------------
 -- public.book_appointment(p_clinic_id uuid, p_contact_id uuid, p_provider_id uuid, p_service_id uuid, p_starts_at timestamp with time zone, p_source text, p_custom_message text)
@@ -431,6 +795,8 @@ DECLARE
     v_slot_step_minutes integer;
     v_min_notice_minutes integer;
     v_max_days_ahead integer;
+    v_max_active_bookings integer;
+    v_active_bookings integer;
     v_start_local timestamp without time zone;
     v_end_at timestamptz;
     v_end_local timestamp without time zone;
@@ -514,6 +880,7 @@ BEGIN
         v_slot_step_minutes := COALESCE((v_settings ->> 'slot_step_minutes')::integer, 30);
         v_min_notice_minutes := COALESCE((v_settings ->> 'min_notice_minutes')::integer, 60);
         v_max_days_ahead := COALESCE((v_settings ->> 'max_days_ahead')::integer, 30);
+        v_max_active_bookings := GREATEST(1, LEAST(COALESCE((v_settings ->> 'max_active_bookings_per_contact')::integer, 3), 20));
     EXCEPTION
         WHEN invalid_text_representation OR numeric_value_out_of_range THEN
             RETURN jsonb_build_object('ok', false, 'reason', 'invalid_request');
@@ -521,6 +888,46 @@ BEGIN
 
     IF v_slot_step_minutes <= 0 OR v_min_notice_minutes < 0 OR v_max_days_ahead < 0 THEN
         RETURN jsonb_build_object('ok', false, 'reason', 'invalid_request');
+    END IF;
+
+    -- Serialize concurrent booking attempts for the same contact and cap active upcoming bookings (AI-06)
+    PERFORM 1
+    FROM public.contacts AS ct_lock
+    WHERE ct_lock.id = p_contact_id
+      AND ct_lock.clinic_id = p_clinic_id
+    FOR UPDATE;
+
+    SELECT count(*)::integer
+    INTO v_active_bookings
+    FROM public.appointments AS a_cnt
+    WHERE a_cnt.clinic_id = p_clinic_id
+      AND a_cnt.contact_id = p_contact_id
+      AND a_cnt.status = 'confirmed'
+      AND a_cnt.starts_at >= now();
+
+    IF v_active_bookings >= v_max_active_bookings THEN
+        UPDATE public.conversations
+        SET state = state - 'pending_booking'
+        WHERE clinic_id = p_clinic_id
+          AND contact_id = p_contact_id
+          AND status <> 'closed';
+
+        PERFORM public.enqueue_message(
+            p_clinic_id,
+            p_contact_id,
+            'text',
+            jsonb_build_object(
+                'text',
+                CASE WHEN v_language = 'en'
+                    THEN 'You have reached the maximum number of upcoming bookings (' || v_max_active_bookings::text || '). Please cancel or reschedule an existing appointment, or ask to speak with reception.'
+                    ELSE 'لقد وصلت للحد الأقصى للمواعيد القادمة المؤكدة (' || v_max_active_bookings::text || '). يمكنك تعديل أو إلغاء موعد قائم أو التحدث مع فريق الاستقبال.'
+                END
+            ),
+            'appt-max-active-' || p_contact_id::text || '-' || extract(epoch from p_starts_at)::bigint::text,
+            false
+        );
+
+        RETURN jsonb_build_object('ok', false, 'reason', 'max_active_bookings_reached');
     END IF;
 
     IF p_starts_at < now() + make_interval(mins => v_min_notice_minutes) THEN
@@ -1205,6 +1612,33 @@ END;
 $function$;
 
 -- ---------------------------------------------------------------------
+-- private.claim_outbox_batch_with_route(p_batch_size integer, p_clinic_id uuid)
+-- ---------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION private.claim_outbox_batch_with_route(p_batch_size integer DEFAULT 10, p_clinic_id uuid DEFAULT NULL::uuid)
+ RETURNS TABLE(outbox_id uuid, clinic_id uuid, contact_id uuid, recipient_phone text, message_kind text, payload jsonb, attempt_count integer, max_attempts integer, claim_token uuid, claimed_at timestamp with time zone, phone_number_id text)
+ LANGUAGE sql
+ SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'public'
+AS $function$
+  SELECT
+    claimed.outbox_id,
+    claimed.clinic_id,
+    claimed.contact_id,
+    claimed.recipient_phone,
+    claimed.message_kind,
+    claimed.payload,
+    claimed.attempt_count,
+    claimed.max_attempts,
+    claimed.claim_token,
+    claimed.claimed_at,
+    NULLIF(pg_catalog.btrim(clinic.settings->>'whatsapp_phone_number_id'), '') AS phone_number_id
+  FROM public.claim_outbox_batch(p_batch_size, p_clinic_id) AS claimed
+  LEFT JOIN public.clinics AS clinic
+    ON clinic.id = claimed.clinic_id
+  ORDER BY claimed.claimed_at, claimed.outbox_id;
+$function$;
+
+-- ---------------------------------------------------------------------
 -- public.classify_whatsapp_opt_out_scope(p_body text)
 -- ---------------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.classify_whatsapp_opt_out_scope(p_body text)
@@ -1333,20 +1767,10 @@ BEGIN
 END;
 $function$;
 
-DROP FUNCTION IF EXISTS public.get_available_slots(uuid, uuid, timestamp with time zone, timestamp with time zone, uuid, integer);
-
 -- ---------------------------------------------------------------------
--- public.get_available_slots(p_clinic_id uuid, p_service_id uuid, p_from timestamptz, p_to timestamptz, p_provider_id uuid, p_limit integer, p_ignore_appointment_id uuid)
+-- public.get_available_slots(p_clinic_id uuid, p_service_id uuid, p_from timestamp with time zone, p_to timestamp with time zone, p_provider_id uuid, p_limit integer)
 -- ---------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION public.get_available_slots(
-    p_clinic_id uuid,
-    p_service_id uuid,
-    p_from timestamp with time zone,
-    p_to timestamp with time zone,
-    p_provider_id uuid DEFAULT NULL::uuid,
-    p_limit integer DEFAULT 10,
-    p_ignore_appointment_id uuid DEFAULT NULL::uuid
-)
+CREATE OR REPLACE FUNCTION public.get_available_slots(p_clinic_id uuid, p_service_id uuid, p_from timestamp with time zone, p_to timestamp with time zone, p_provider_id uuid DEFAULT NULL::uuid, p_limit integer DEFAULT 10)
  RETURNS TABLE(provider_id uuid, provider_name text, starts_at timestamp with time zone, ends_at timestamp with time zone)
  LANGUAGE plpgsql
  STABLE SECURITY DEFINER
@@ -1358,8 +1782,6 @@ DECLARE
     v_slot_step_minutes integer;
     v_min_notice_minutes integer;
     v_max_days_ahead integer;
-    v_start_day timestamp without time zone;
-    v_end_day timestamp without time zone;
 BEGIN
     IF p_clinic_id IS NULL
        OR p_service_id IS NULL
@@ -1390,19 +1812,6 @@ BEGIN
     END;
 
     IF v_slot_step_minutes <= 0 OR v_min_notice_minutes < 0 OR v_max_days_ahead < 0 THEN
-        RETURN;
-    END IF;
-
-    v_start_day := GREATEST(
-        ((p_from AT TIME ZONE v_timezone)::date)::timestamp,
-        ((now() AT TIME ZONE v_timezone)::date)::timestamp
-    );
-    v_end_day := LEAST(
-        ((p_to AT TIME ZONE v_timezone)::date)::timestamp,
-        (((now() + make_interval(days => v_max_days_ahead)) AT TIME ZONE v_timezone)::date)::timestamp
-    );
-
-    IF v_start_day > v_end_day THEN
         RETURN;
     END IF;
 
@@ -1437,7 +1846,11 @@ BEGIN
     ),
     local_days AS (
         SELECT day_series.day_value::date AS local_day
-        FROM generate_series(v_start_day, v_end_day, interval '1 day') AS day_series(day_value)
+        FROM generate_series(
+            ((p_from AT TIME ZONE v_timezone)::date)::timestamp,
+            ((p_to AT TIME ZONE v_timezone)::date)::timestamp,
+            interval '1 day'
+        ) AS day_series(day_value)
     ),
     local_slots AS (
         SELECT
@@ -1490,13 +1903,12 @@ BEGIN
           WHERE a.clinic_id = p_clinic_id
             AND a.provider_id = slot_ranges.offered_provider_id
             AND a.status = 'confirmed'
-            AND (p_ignore_appointment_id IS NULL OR a.id <> p_ignore_appointment_id)
             AND tstzrange(a.starts_at, a.ends_at, '[)')
                 && tstzrange(slot_ranges.slot_start, slot_ranges.slot_end, '[)')
       )
     ORDER BY slot_ranges.slot_start, slot_ranges.offered_provider_name,
              slot_ranges.offered_provider_id
-    LIMIT LEAST(p_limit, 20);
+    LIMIT LEAST(GREATEST(COALESCE(p_limit, 10), 1), 20);
 END;
 $function$;
 
@@ -1534,7 +1946,7 @@ AS $function$
     'parking', c.settings ->> 'parking',
     'payment_methods', coalesce(c.settings -> 'payment_methods', '[]'::jsonb),
     'installments_available', coalesce((c.settings ->> 'installments_available')::boolean, false),
-    'emergency_number', coalesce(c.settings ->> 'emergency_number', '997'),
+    'emergency_number', nullif(btrim(c.settings ->> 'emergency_number'), ''),  -- NULL when not configured: never guess a number
     'services', coalesce((
       SELECT jsonb_agg(jsonb_build_object(
                'id', s.id, 'code', s.code, 'name_ar', s.name_ar, 'name_en', s.name_en,
@@ -1662,28 +2074,34 @@ AS $function$
   SELECT coalesce(
     jsonb_agg(
       jsonb_build_object(
-        'appointment_id', a.id,
-        'service_code', s.code,
-        'service_name_ar', s.name_ar,
-        'service_name_en', s.name_en,
-        'doctor_name', p.name,
-        'starts_at_utc', a.starts_at,
-        'local_date', to_char(a.starts_at AT TIME ZONE c.timezone, 'YYYY-MM-DD'),
-        'local_time', to_char(a.starts_at AT TIME ZONE c.timezone, 'HH24:MI'),
-        'status', a.status
+        'appointment_id', sub.id,
+        'service_code', sub.service_code,
+        'service_name_ar', sub.service_name_ar,
+        'service_name_en', sub.service_name_en,
+        'doctor_name', sub.doctor_name,
+        'starts_at_utc', sub.starts_at,
+        'local_date', to_char(sub.starts_at AT TIME ZONE sub.timezone, 'YYYY-MM-DD'),
+        'local_time', to_char(sub.starts_at AT TIME ZONE sub.timezone, 'HH24:MI'),
+        'status', sub.status
       )
-      ORDER BY a.starts_at ASC
+      ORDER BY sub.starts_at ASC
     ),
     '[]'::jsonb
   )
-  FROM public.appointments a
-  JOIN public.clinics c ON c.id = a.clinic_id
-  LEFT JOIN public.services s ON s.id = a.service_id
-  LEFT JOIN public.providers p ON p.id = a.provider_id
-  WHERE a.clinic_id = p_clinic_id
-    AND a.contact_id = p_contact_id
-    AND a.status = 'confirmed'
-    AND a.starts_at >= now();
+  FROM (
+    SELECT a.id, s.code AS service_code, s.name_ar AS service_name_ar, s.name_en AS service_name_en,
+           p.name AS doctor_name, a.starts_at, c.timezone, a.status
+    FROM public.appointments a
+    JOIN public.clinics c ON c.id = a.clinic_id
+    LEFT JOIN public.services s ON s.id = a.service_id
+    LEFT JOIN public.providers p ON p.id = a.provider_id
+    WHERE a.clinic_id = p_clinic_id
+      AND a.contact_id = p_contact_id
+      AND a.status = 'confirmed'
+      AND a.starts_at >= now()
+    ORDER BY a.starts_at ASC
+    LIMIT 10
+  ) sub;
 $function$;
 
 -- ---------------------------------------------------------------------
@@ -1973,7 +2391,7 @@ BEGIN
               jsonb_build_object(
                 'reason', v_ingest->>'reason',
                 'provider_message_id', v_message_id,
-                'phone_last4', right(coalesce(v_phone, ''), 4)
+                'phone', v_phone
               )
             );
             CONTINUE;
@@ -1991,7 +2409,7 @@ BEGIN
                 'contact_name', v_contact_name,
                 'provider_message_id', v_message_id,
                 'message_type', v_message_type,
-                'body', v_body,
+                'body', left(v_body, 4096),
                 'message_timestamp', v_message_timestamp,
                 'contact_id', v_ingest->>'contact_id',
                 'conversation_id', v_ingest->>'conversation_id',
@@ -2064,6 +2482,7 @@ CREATE OR REPLACE FUNCTION public.log_workflow_error(p_workflow_name text, p_exe
 AS $function$
 DECLARE
   v_clinic_id uuid;
+  v_clinic_count integer;
   v_event_id bigint;
   v_exec_id text := nullif(left(btrim(coalesce(p_execution_id, '')), 64), '');
   v_node text := coalesce(nullif(left(btrim(coalesce(p_last_node, '')), 120), ''), 'unknown');
@@ -2076,9 +2495,12 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'reason', 'invalid_request');
   END IF;
 
-  v_clinic_id := NULLIF(current_setting('app.clinic_id', true), '')::uuid;
-  IF v_clinic_id IS NULL THEN
-    SELECT id INTO v_clinic_id FROM public.clinics ORDER BY created_at ASC LIMIT 1;
+  SELECT count(*)::int, (array_agg(id))[1]
+    INTO v_clinic_count, v_clinic_id
+    FROM public.clinics;
+
+  IF v_clinic_count <> 1 THEN
+    RAISE EXCEPTION 'log_workflow_error requires exactly 1 clinic row in public.clinics (found %)', v_clinic_count;
   END IF;
 
   INSERT INTO public.system_events (
@@ -2815,6 +3237,7 @@ CREATE OR REPLACE FUNCTION public.update_conversation(p_clinic_id uuid, p_conver
  SET search_path TO 'pg_catalog', 'public'
 AS $function$
 DECLARE
+    v_prev_status text;
     v_status text;
     v_state jsonb;
     v_contact_id uuid;
@@ -2838,6 +3261,17 @@ BEGIN
         RETURN jsonb_build_object('ok', false, 'reason', 'invalid_request');
     END IF;
 
+    SELECT cv.status
+    INTO v_prev_status
+    FROM public.conversations cv
+    WHERE cv.id = p_conversation_id
+      AND cv.clinic_id = p_clinic_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('ok', false, 'reason', 'not_found');
+    END IF;
+
     BEGIN
         UPDATE public.conversations cv
         SET status = coalesce(p_status, cv.status),
@@ -2859,7 +3293,7 @@ BEGIN
         RETURN jsonb_build_object('ok', false, 'reason', 'not_found');
     END IF;
 
-    IF p_status = 'human' THEN
+    IF p_status = 'human' AND coalesce(v_prev_status, 'bot') <> 'human' THEN
         SELECT ct.phone_e164, coalesce(ct.name, 'مريض')
         INTO v_patient_phone, v_patient_name
         FROM public.contacts ct
@@ -2880,7 +3314,7 @@ BEGIN
             jsonb_build_object(
                 'conversation_id', p_conversation_id,
                 'contact_id', v_contact_id,
-                'patient_phone_last4', right(coalesce(v_patient_phone, ''), 4)
+                'patient_phone', v_patient_phone
             )
         );
 
@@ -3018,7 +3452,7 @@ DECLARE
   v_raw_body bytea;
 BEGIN
   IF p_raw_body_base64 IS NULL OR p_signature_header IS NULL
-     OR length(p_raw_body_base64) > 22000000
+     OR length(p_raw_body_base64) > 350000
      OR length(p_signature_header) <> 71
      OR lower(left(p_signature_header,7)) <> 'sha256='
      OR substring(p_signature_header from 8) !~ '^[0-9a-fA-F]{64}$' THEN
@@ -3050,209 +3484,74 @@ BEGIN
 END
 $function$;
 
--- ---------------------------------------------------------------------
--- public.get_patient_profile(p_clinic_id uuid, p_contact_id uuid)
--- ---------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION public.get_patient_profile(p_clinic_id uuid, p_contact_id uuid)
- RETURNS jsonb
- LANGUAGE plpgsql
- STABLE SECURITY DEFINER
- SET search_path TO 'pg_catalog', 'public'
-AS $function$
+-- =====================================================================
+-- RPC & Schema Privilege Hardening (SQL-01 & SQL-02)
+-- Revoke PUBLIC/anon/authenticated execution on all SECURITY DEFINER RPCs
+-- and keep private.get_clinicos_meta_secret strictly ungranted to runtime roles.
+-- =====================================================================
+REVOKE ALL ON SCHEMA private FROM PUBLIC;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA private FROM PUBLIC;
+
+DO $$
 DECLARE
-  v_ct public.contacts%ROWTYPE;
-  v_tz text := 'Asia/Riyadh';
-  v_recent_appts jsonb := '[]'::jsonb;
-  v_last_appt record;
-  v_total_visits int := 0;
-  v_prof jsonb;
-  v_cancelled_obj jsonb := NULL;
-  v_cancelled_ts timestamptz;
+  v_untrusted text;
+  v_runtime text;
+  v_sig text;
+  v_public_sigs text[] := ARRAY[
+    'public.apply_outbox_delivery_status(uuid, text, text, timestamptz, text)',
+    'public.apply_voice_transcription(jsonb, text)',
+    'public.authorize_outbox_send(uuid, uuid)',
+    'public.book_appointment(uuid, uuid, uuid, uuid, timestamptz, text)',
+    'public.book_appointment(uuid, uuid, uuid, uuid, timestamptz, text, text)',
+    'public.cancel_appointment(uuid, uuid, uuid, text)',
+    'public.cancel_patient_appointments_from_chat(uuid, uuid)',
+    'public.claim_outbox_batch(integer, uuid)',
+    'public.classify_whatsapp_opt_out_scope(text)',
+    'public.enqueue_message(uuid, uuid, text, jsonb, text, boolean)',
+    'public.get_available_slots(uuid, uuid, timestamptz, timestamptz, uuid, integer)',
+    'public.get_clinic_snapshot(uuid)',
+    'public.get_conversation_context(uuid, uuid, integer, uuid)',
+    'public.get_conversation_fresh_state(uuid, uuid, uuid)',
+    'public.get_patient_upcoming_appointments(uuid, uuid)',
+    'public.ingest_inbound_message(uuid, text, text, text, text, text, jsonb, timestamptz)',
+    'public.ingest_meta_webhook_batch(jsonb)',
+    'public.log_workflow_error(text, text, text, text)',
+    'public.mark_outbox_failure(uuid, uuid, text, text)',
+    'public.mark_outbox_sent(uuid, uuid, text)',
+    'public.reschedule_appointment(uuid, uuid, uuid, timestamptz)',
+    'public.resolve_whatsapp_clinic(text)',
+    'public.set_communications_opt_out(uuid, uuid, boolean)',
+    'public.set_contact_language(uuid, uuid, text)',
+    'public.set_opt_out(uuid, uuid, boolean)',
+    'public.update_conversation(uuid, uuid, text, jsonb, boolean)',
+    'public.update_message_transcription(uuid, uuid, text)',
+    'public.verify_meta_webhook_challenge(text, text, text)',
+    'public.verify_meta_webhook_signature(text, text)'
+  ];
 BEGIN
-  IF p_clinic_id IS NULL OR p_contact_id IS NULL THEN
-    RETURN '{}'::jsonb;
-  END IF;
+  FOREACH v_sig IN ARRAY v_public_sigs LOOP
+    EXECUTE 'REVOKE ALL ON FUNCTION ' || v_sig || ' FROM PUBLIC';
+  END LOOP;
 
-  SELECT coalesce(c.timezone, 'Asia/Riyadh') INTO v_tz
-  FROM public.clinics c WHERE c.id = p_clinic_id;
-
-  SELECT * INTO v_ct
-  FROM public.contacts ct
-  WHERE ct.clinic_id = p_clinic_id AND ct.id = p_contact_id;
-
-  IF NOT FOUND THEN
-    RETURN '{}'::jsonb;
-  END IF;
-
-  v_prof := coalesce(v_ct.patient_profile, '{}'::jsonb);
-
-  SELECT count(*)::int INTO v_total_visits
-  FROM public.appointments a
-  WHERE a.clinic_id = p_clinic_id
-    AND a.contact_id = p_contact_id
-    AND a.status IN ('confirmed', 'completed');
-
-  SELECT
-    a.id AS appointment_id,
-    a.service_id,
-    s.code AS service_code,
-    s.name_ar AS service_name_ar,
-    s.name_en AS service_name_en,
-    a.provider_id,
-    p.name AS provider_name,
-    a.starts_at,
-    a.status
-  INTO v_last_appt
-  FROM public.appointments a
-  LEFT JOIN public.services s ON s.id = a.service_id
-  LEFT JOIN public.providers p ON p.id = a.provider_id
-  WHERE a.clinic_id = p_clinic_id
-    AND a.contact_id = p_contact_id
-  ORDER BY a.created_at DESC, a.id DESC
-  LIMIT 1;
-
-  IF v_prof ? 'last_cancelled_appointment' AND jsonb_typeof(v_prof->'last_cancelled_appointment') = 'object' THEN
-    BEGIN
-      v_cancelled_ts := (v_prof #>> '{last_cancelled_appointment,cancelled_at}')::timestamptz;
-    EXCEPTION WHEN OTHERS THEN
-      v_cancelled_ts := now();
-    END;
-    IF v_cancelled_ts IS NULL OR v_cancelled_ts >= now() - interval '12 hours' THEN
-      v_cancelled_obj := v_prof->'last_cancelled_appointment';
+  FOREACH v_untrusted IN ARRAY ARRAY['anon', 'authenticated'] LOOP
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = v_untrusted) THEN
+      EXECUTE format('REVOKE ALL ON SCHEMA private FROM %I', v_untrusted);
+      EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA private FROM %I', v_untrusted);
+      FOREACH v_sig IN ARRAY v_public_sigs LOOP
+        EXECUTE format('REVOKE ALL ON FUNCTION %s FROM %I', v_sig, v_untrusted);
+      END LOOP;
     END IF;
-  END IF;
+  END LOOP;
 
-  SELECT coalesce(jsonb_agg(r.item), '[]'::jsonb)
-  INTO v_recent_appts
-  FROM (
-    SELECT jsonb_build_object(
-      'appointment_id', a.id,
-      'service_code', s.code,
-      'service_name_ar', s.name_ar,
-      'doctor_name', p.name,
-      'status', a.status,
-      'starts_at_utc', a.starts_at,
-      'display_date', to_char(a.starts_at AT TIME ZONE v_tz, 'YYYY-MM-DD'),
-      'display_time', to_char(a.starts_at AT TIME ZONE v_tz, 'HH24:MI')
-    ) AS item
-    FROM public.appointments a
-    LEFT JOIN public.services s ON s.id = a.service_id
-    LEFT JOIN public.providers p ON p.id = a.provider_id
-    WHERE a.clinic_id = p_clinic_id
-      AND a.contact_id = p_contact_id
-    ORDER BY a.created_at DESC, a.id DESC
-    LIMIT 4
-  ) r;
+  FOREACH v_runtime IN ARRAY ARRAY['clinicos_api_owner', 'service_role'] LOOP
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = v_runtime) THEN
+      EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA private FROM %I', v_runtime);
+      EXECUTE format('GRANT USAGE ON SCHEMA private TO %I', v_runtime);
+      EXECUTE format('GRANT EXECUTE ON FUNCTION private.claim_outbox_batch_with_route(integer, uuid) TO %I', v_runtime);
+      FOREACH v_sig IN ARRAY v_public_sigs LOOP
+        EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %I', v_sig, v_runtime);
+      END LOOP;
+    END IF;
+  END LOOP;
+END $$;
 
-  RETURN jsonb_build_object(
-    'contact_id', v_ct.id,
-    'whatsapp_name', v_ct.name,
-    'preferred_name', coalesce(v_prof->>'registered_name', v_prof->>'preferred_name', nullif(split_part(btrim(coalesce(v_ct.name, '')), ' ', 1), '')),
-    'registered_name', v_prof->>'registered_name',
-    'booking_phone', v_prof->>'booking_phone',
-    'language', coalesce(v_ct.language, 'ar'),
-    'preferred_dialect', coalesce(v_prof->>'preferred_dialect', CASE WHEN v_ct.language = 'en' THEN 'en' ELSE 'ar-EG' END),
-    'is_returning_patient', (v_total_visits > 0 OR v_last_appt.appointment_id IS NOT NULL),
-    'total_visits_count', v_total_visits,
-    'last_service_id', coalesce(v_prof->>'last_service_id', v_last_appt.service_id::text),
-    'last_service_code', coalesce(v_prof->>'last_service_code', v_last_appt.service_code),
-    'last_service_name', coalesce(v_prof->>'last_service_name', v_last_appt.service_name_ar),
-    'last_provider_id', coalesce(v_prof->>'last_provider_id', v_last_appt.provider_id::text),
-    'last_provider_name', coalesce(v_prof->>'last_provider_name', v_last_appt.provider_name),
-    'last_cancelled_appointment', v_cancelled_obj,
-    'recent_appointments', v_recent_appts,
-    'notes', coalesce(v_prof->>'notes', '')
-  );
-END;
-$function$;
-
--- ---------------------------------------------------------------------
--- public.update_patient_profile(p_clinic_id uuid, p_contact_id uuid, p_profile_patch jsonb)
--- ---------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION public.update_patient_profile(p_clinic_id uuid, p_contact_id uuid, p_profile_patch jsonb)
- RETURNS jsonb
- LANGUAGE plpgsql
- SECURITY DEFINER
- SET search_path TO 'pg_catalog', 'public'
-AS $function$
-DECLARE
-  v_clean_patch jsonb;
-  v_new_profile jsonb;
-  v_pref_name text;
-  v_lang text;
-BEGIN
-  IF p_clinic_id IS NULL OR p_contact_id IS NULL OR p_profile_patch IS NULL OR jsonb_typeof(p_profile_patch) <> 'object' THEN
-    RETURN jsonb_build_object('ok', false, 'reason', 'invalid_request');
-  END IF;
-
-  SELECT coalesce(jsonb_object_agg(e.k, e.v), '{}'::jsonb)
-  INTO v_clean_patch
-  FROM jsonb_each(p_profile_patch) AS e(k, v)
-  WHERE jsonb_typeof(e.v) <> 'null'
-    AND e.k IN (
-      'preferred_name',
-      'registered_name',
-      'booking_phone',
-      'preferred_dialect',
-      'last_service_id',
-      'last_service_code',
-      'last_service_name',
-      'last_provider_id',
-      'last_provider_name',
-      'last_cancelled_appointment',
-      'notes'
-    );
-
-  IF pg_column_size(v_clean_patch) > 4096 THEN
-    RETURN jsonb_build_object('ok', false, 'reason', 'patch_too_large');
-  END IF;
-
-  v_pref_name := nullif(left(btrim(coalesce(v_clean_patch->>'registered_name', v_clean_patch->>'preferred_name', '')), 80), '');
-  v_lang := CASE
-    WHEN v_clean_patch->>'preferred_dialect' = 'en' THEN 'en'
-    WHEN v_clean_patch->>'preferred_dialect' IN ('ar-EG', 'ar-SA', 'ar') THEN 'ar'
-    ELSE NULL
-  END;
-
-  UPDATE public.contacts ct
-  SET patient_profile = coalesce(ct.patient_profile, '{}'::jsonb) || v_clean_patch || jsonb_build_object('updated_at', now()),
-      name = COALESCE(v_pref_name, ct.name),
-      language = COALESCE(v_lang, ct.language)
-  WHERE ct.clinic_id = p_clinic_id
-    AND ct.id = p_contact_id
-  RETURNING ct.patient_profile INTO v_new_profile;
-
-  IF NOT FOUND THEN
-    RETURN jsonb_build_object('ok', false, 'reason', 'not_found');
-  END IF;
-
-  RETURN jsonb_build_object('ok', true, 'patient_profile', v_new_profile);
-END;
-$function$;
-
--- ---------------------------------------------------------------------
--- private.claim_outbox_batch_with_route(p_batch_size integer, p_clinic_id uuid)
--- ---------------------------------------------------------------------
-CREATE OR REPLACE FUNCTION private.claim_outbox_batch_with_route(p_batch_size integer DEFAULT 10, p_clinic_id uuid DEFAULT NULL::uuid)
- RETURNS TABLE(outbox_id uuid, clinic_id uuid, contact_id uuid, recipient_phone text, message_kind text, payload jsonb, attempt_count integer, max_attempts integer, claim_token uuid, claimed_at timestamp with time zone, phone_number_id text)
- LANGUAGE sql
- SECURITY DEFINER
- SET search_path TO 'pg_catalog', 'public'
-AS $function$
-  SELECT
-    claimed.outbox_id,
-    claimed.clinic_id,
-    claimed.contact_id,
-    claimed.recipient_phone,
-    claimed.message_kind,
-    claimed.payload,
-    claimed.attempt_count,
-    claimed.max_attempts,
-    claimed.claim_token,
-    claimed.claimed_at,
-    NULLIF(pg_catalog.btrim(clinic.settings->>'whatsapp_phone_number_id'), '') AS phone_number_id
-  FROM public.claim_outbox_batch(p_batch_size, p_clinic_id) AS claimed
-  LEFT JOIN public.clinics AS clinic
-    ON clinic.id = claimed.clinic_id
-  ORDER BY claimed.claimed_at, claimed.outbox_id;
-$function$;

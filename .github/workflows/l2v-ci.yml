@@ -1,0 +1,44 @@
+name: ClinicOS L2V & Security CI
+
+on:
+  push:
+    branches: [l2v-addon]
+  pull_request:
+    branches: [l2v-addon]
+
+jobs:
+  js-and-workflow-tests:
+    name: JS, Workflow Sync, Eval Dry-Run & Security Regression Suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate all 4 n8n workflows & mutation contracts
+        run: node tests/validate_workflow.js
+      - name: Run 319-case ClinicOS guardrail & L2V suite
+        run: node tests/test_270_messages.js
+      - name: Run security audit regression suite
+        run: node tests/test_security_audit_fixes.js
+      - name: Run offline prompt eval dry-run
+        run: node evals/run_eval.js --dry
+
+  postgres-clean-install-and-l2v:
+    name: PostgreSQL Clean-Install, RLS, RPC Privileges & L2V SQL Suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Ensure PostgreSQL server binaries are installed
+        run: |
+          if ! ls -d /usr/lib/postgresql/*/bin >/dev/null 2>&1 && ! command -v initdb >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq postgresql postgresql-contrib
+          fi
+      - name: Run clean-room PostgreSQL install, RLS, SQL-01/02 & new_clinic.sh test
+        run: bash tests/clean_install_test.sh
+      - name: Run Lead-to-Visit PostgreSQL SQL suite
+        run: bash tests/l2v/run_local.sh
