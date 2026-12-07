@@ -673,6 +673,11 @@ BEGIN
         RETURN jsonb_build_object('ok', false, 'reason', 'invalid_request');
     END IF;
 
+    -- Serialize concurrent GiST slot inserts per (clinic, provider) to prevent 40P01 deadlocks
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtext(p_clinic_id::text || ':' || p_provider_id::text)
+    );
+
     BEGIN
         INSERT INTO public.appointments (
             clinic_id, contact_id, provider_id, service_id,
@@ -1034,6 +1039,11 @@ BEGIN
     IF v_template IS NULL THEN
         RETURN jsonb_build_object('ok', false, 'reason', 'invalid_request');
     END IF;
+
+    -- Serialize concurrent GiST slot inserts per (clinic, provider) to prevent 40P01 deadlocks
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtext(p_clinic_id::text || ':' || p_provider_id::text)
+    );
 
     BEGIN
         INSERT INTO public.appointments (
@@ -2952,6 +2962,11 @@ BEGIN
         RETURN jsonb_build_object('ok', false, 'reason', 'invalid_request');
     END IF;
 
+    -- Serialize concurrent GiST slot mutations per (clinic, provider) to prevent 40P01 deadlocks
+    PERFORM pg_catalog.pg_advisory_xact_lock(
+        pg_catalog.hashtext(v_old.clinic_id::text || ':' || v_old.provider_id::text)
+    );
+
     -- Subtransaction block guarantees atomic rollback of v_old cancellation if INSERT fails
     BEGIN
         UPDATE public.appointments AS a
@@ -3426,7 +3441,7 @@ CREATE OR REPLACE FUNCTION public.verify_meta_webhook_signature(p_raw_body_base6
  RETURNS boolean
  LANGUAGE plpgsql
  STABLE SECURITY DEFINER
- SET search_path TO 'pg_catalog', 'public'
+ SET search_path TO 'pg_catalog', 'public', 'extensions'
 AS $function$
 DECLARE
   v_app_secret text;
@@ -3456,7 +3471,7 @@ BEGIN
     RETURN false;
   END;
 
-  v_expected := extensions.hmac(v_raw_body,convert_to(v_app_secret,'UTF8'),'sha256');
+  v_expected := hmac(v_raw_body,convert_to(v_app_secret,'UTF8'),'sha256');
   IF octet_length(v_expected) <> 32 OR octet_length(v_supplied) <> 32 THEN
     RETURN false;
   END IF;

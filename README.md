@@ -7,13 +7,14 @@
 # 🏥 ClinicOS `v3.3` — WhatsApp AI Receptionist & Appointment Engine
 ### منظومة الاستقبال الذكي وإدارة حجوزات العيادات عبر واتساب بالصوت والنص
 
+[![CI](https://github.com/ziadmohamed-ai/ClinicOS-WhatsApp-AI-Engine/actions/workflows/ci.yml/badge.svg)](https://github.com/ziadmohamed-ai/ClinicOS-WhatsApp-AI-Engine/actions/workflows/ci.yml)
 [![Watch Live Demo](https://img.shields.io/badge/YouTube-Watch_Live_Demo_Video-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://youtu.be/YoO-eJfvpjM)
 [![n8n Workflow Engine](https://img.shields.io/badge/n8n-30--Node_Core_%2F_36--Node_L2V_Engine-ea4b71?style=for-the-badge&logo=n8n&logoColor=white)](./workflow/clinicos-main-engine.l2v.json)
 [![OpenAI GPT-4.1](https://img.shields.io/badge/OpenAI-GPT--4.1-10a37f?style=for-the-badge&logo=openai&logoColor=white)](./prompts/receptionist-system-prompt.xml)
 [![Voice Transcription](https://img.shields.io/badge/Audio-gpt--4o--transcribe-f59e0b?style=for-the-badge&logo=openai&logoColor=white)](./prompts/voice-transcription-prompts.md)
 [![Supabase PostgreSQL](https://img.shields.io/badge/Supabase-PostgreSQL_17_%2B_RLS-3ecf8e?style=for-the-badge&logo=supabase&logoColor=white)](./database/)
 [![WhatsApp Cloud API](https://img.shields.io/badge/Meta-WhatsApp_Cloud_API_v21.0-25D366?style=for-the-badge&logo=whatsapp&logoColor=white)](./workflow/clinicos-main-engine.l2v.json)
-[![Automated QA Suite](https://img.shields.io/badge/QA_%26_Red--Team_Suite-314%2F314_Passing_(100%25)-22c55e?style=for-the-badge&logo=checkmarx&logoColor=white)](./tests/test_270_messages.js)
+[![Automated QA Suite](https://img.shields.io/badge/QA_%26_Red--Team_Suite-319%2F319_Passing_(100%25)-22c55e?style=for-the-badge&logo=checkmarx&logoColor=white)](./tests/test_270_messages.js)
 
 <p align="center">
   <img src="https://img.shields.io/badge/Architecture-Hybrid_AI_%2B_Deterministic_FSM-6366f1?style=flat-square" />
@@ -342,7 +343,7 @@ Subscribe to the `messages` webhook field, publish the workflows, and test again
 ## 👤 Author | المطور
 
 **Ziad Mohamed** — AI Automation & Systems Engineer (`n8n` • `AI Agents` • `WhatsApp Cloud API` • `Supabase PostgreSQL`)
-- 🔗 **LinkedIn:** [linkedin.com/in/ziad-mohamed-832807340](https://linkedin.com/in/ziad-mohamed-832807340)
+- 🔗 **LinkedIn:** [linkedin.com/in/ziadmohamed-ai](https://www.linkedin.com/in/ziadmohamed-ai/)
 - 📧 **Email:** [ziadautomation.ai@gmail.com](mailto:ziadautomation.ai@gmail.com)
 - 💻 **GitHub:** [github.com/ziadmohamed-ai](https://github.com/ziadmohamed-ai)
 

@@ -1,0 +1,54 @@
+name: ClinicOS CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  js-guardrail-tests:
+    name: JS Guardrail, Workflow Sync, Eval & Security Suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate all 4 n8n workflows & mutation contracts
+        run: node tests/validate_workflow.js
+      - name: Run 319-scenario JS guardrail & workflow sync suite
+        run: node tests/test_270_messages.js
+      - name: Run security audit regression suite
+        run: node tests/test_security_audit_fixes.js
+      - name: Run offline prompt eval dry-run
+        run: node evals/run_eval.js --dry
+
+  postgres-17-integration:
+    name: PostgreSQL 17 Clean-Room, Concurrency, HMAC & RLS Suite
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_password
+          POSTGRES_DB: clinicos_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install pg test driver
+        run: npm install --no-audit --no-fund
+      - name: Run PostgreSQL 17 clean-room, GiST race, HMAC, AI-06 & RLS tests
+        env:
+          DATABASE_URL: postgresql://postgres:ci_password@localhost:5432/clinicos_ci
+        run: npm run test:db
